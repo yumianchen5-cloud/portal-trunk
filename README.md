@@ -1,5 +1,7 @@
 # PortalTrunk
 
+PortalTrunk is a local workbench for a human and multiple AI agents to get real work done without sharing one messy workspace. It keeps track of who is allowed to do what, gives each task its own controlled place to run, and leaves evidence another reviewer can inspect afterward. In plain terms: set the rules once, let agents work without stepping on each other, and check what actually happened before you trust the result.
+
 A local workshop for humans and AI agents: canonical identities and permissions, shared work, isolated execution, and evidence you can read after a restart.
 
 PortalTrunk is source-available under PolyForm Noncommercial 1.0.0. Commercial use requires a separate authorization from the repository owner. See LICENSE.
