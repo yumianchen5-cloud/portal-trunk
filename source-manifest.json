@@ -1,0 +1,276 @@
+{
+  "format": "portal-trunk.source-manifest.v1",
+  "sources": [
+    {
+      "source": "core-next/access.js",
+      "release": "core/core-next/access.js",
+      "sha256": "44a573d7dea806c6b349df7e94f139b2474ea08608847fcafe6002539f431510"
+    },
+    {
+      "source": "core-next/capabilities.js",
+      "release": "core/core-next/capabilities.js",
+      "sha256": "44e68abad08c67a1ff48e073f1c036ef2a4efb55ee75b5ef45e0207947fb670b"
+    },
+    {
+      "source": "core-next/context.js",
+      "release": "core/core-next/context.js",
+      "sha256": "b2d0b4b50bcd14ffbf72146148d21cd95e3e12610a7f0628a830d5beb73cf004"
+    },
+    {
+      "source": "core-next/events.js",
+      "release": "core/core-next/events.js",
+      "sha256": "8e5f62317629bbc21b83edc98606a33cb54387b3299612aec3500f1371b0d04d"
+    },
+    {
+      "source": "core-next/kernel.js",
+      "release": "core/core-next/kernel.js",
+      "sha256": "13e56b6f7dfa5191c436e00fe6c8c69e59e39e3ef49d8a9bedf15c2c152c89d4"
+    },
+    {
+      "source": "core-next/schema.js",
+      "release": "core/core-next/schema.js",
+      "sha256": "9ccd6ac60c05895111756809add74d810e4c5d69b88607316ac0253eeed050f2"
+    },
+    {
+      "source": "core-next/tool-evidence.js",
+      "release": "core/core-next/tool-evidence.js",
+      "sha256": "064a4cfb4ce1b37cc4116f172477a0d457ef7410a2cd8dc04dd6bfb6a5213810"
+    },
+    {
+      "source": "core-next/usage.js",
+      "release": "core/core-next/usage.js",
+      "sha256": "8f173d0ecb234efaefa4b37c92fb3fa8d8ab726f598868428dd9e753fef3d732"
+    },
+    {
+      "source": "core-next/views.js",
+      "release": "core/core-next/views.js",
+      "sha256": "2f0d1d2b7ba07acda40e7ff57c6051240012082817c9ce9ee1f71b2317995fe9"
+    },
+    {
+      "source": "identity-composition.js",
+      "release": "core/identity-composition.js",
+      "sha256": "e717d880f3817629e557347b5b763784dfd8f725670f0f75826f11957bde1f21"
+    },
+    {
+      "source": "identity-domain.js",
+      "release": "core/identity-domain.js",
+      "sha256": "fa82eea4b4522656f64ba05c24c53fecb5855a27f1d65e291a3aa567d19c7cf2"
+    },
+    {
+      "source": "identity-migration.js",
+      "release": "core/identity-migration.js",
+      "sha256": "79fe9a474f1b734da627b3e072e16e15f0ddb82ccd31ea25ea2336932853b0a5"
+    },
+    {
+      "source": "portal-chat-house/run-domain.js",
+      "release": "core/portal-chat-house/run-domain.js",
+      "sha256": "ec6a486ece0b94f5b7268b618f112a30db2532bb70d2b30ab8387a942617a0fa"
+    },
+    {
+      "source": "portal-chat-house/run-sandbox.js",
+      "release": "core/portal-chat-house/run-sandbox.js",
+      "sha256": "9ded01047e0d8d5a31bf2b822823e30b2d71e008c954e9c9a39fcad96a175014"
+    },
+    {
+      "source": "runtime/artifact-index.js",
+      "release": "core/runtime/artifact-index.js",
+      "sha256": "3c443c94bf1057ae03326354f546e0a983a7bd80262c0f227a299b2e3460f366"
+    },
+    {
+      "source": "runtime/circles.js",
+      "release": "core/runtime/circles.js",
+      "sha256": "143a3a0b5204f794b594c64035a1868269bb192de4af75e7a3e2a053b908be71"
+    },
+    {
+      "source": "runtime/contracts.js",
+      "release": "core/runtime/contracts.js",
+      "sha256": "b4c19af1d34e226b904761381ae108d4d857a885c8073a98b7b66f723966b3e7"
+    },
+    {
+      "source": "runtime/relations.js",
+      "release": "core/runtime/relations.js",
+      "sha256": "9bf68f2775d02762eea7eb90dcd486a452c64c384a2e34486e39fa3908da0482"
+    },
+    {
+      "source": "runtime/resource-ref.js",
+      "release": "core/runtime/resource-ref.js",
+      "sha256": "df56c3a37d6c8b6a6b593dab4930dca26d1586390bb8a86c076ccc5cdeea5700"
+    },
+    {
+      "source": "runtime/run-jail.c",
+      "release": "core/runtime/run-jail.c",
+      "sha256": "9b16f448f610800a9f40974139f5770287654741fefb0066ee529b5bf3e1c441"
+    },
+    {
+      "source": "runtime/work-graph.js",
+      "release": "core/runtime/work-graph.js",
+      "sha256": "3dc3bb30a1182826a0e15e6f5ad1ed12895544e69703caf63c92784693dc5fa1"
+    },
+    {
+      "source": "runtime/work-source.js",
+      "release": "core/runtime/work-source.js",
+      "sha256": "c76e6404e09af498c5c5bac67efab9babea53981d118e00a0844e43df56dad25"
+    },
+    {
+      "source": "trunk-memory.js",
+      "release": "core/trunk-memory.js",
+      "sha256": "f89679c1fa7f1184a130690022ce20612310cb7d44136a9bb575c10e78900512"
+    },
+    {
+      "source": "trunk-root.js",
+      "release": "core/trunk-root.js",
+      "sha256": "8fb0f23f89e93159931ee5b17a1133ca7a18de4e48f6b694cb37c1c653f859b7"
+    },
+    {
+      "source": "trunk-search.js",
+      "release": "core/trunk-search.js",
+      "sha256": "855f0904e9121b6e0c9b106ea05a03bcb70bc2ea3a85fa0e4d319d718c553369"
+    },
+    {
+      "source": "trunk-store/cow-draft.js",
+      "release": "core/trunk-store/cow-draft.js",
+      "sha256": "b8670ad8ffcde024d616a449f5c5a7b2dbaf44b1c245f4e0602379053bca4ba3"
+    },
+    {
+      "source": "trunk-store/journal-adapter.js",
+      "release": "core/trunk-store/journal-adapter.js",
+      "sha256": "0a93acef1482ce5dbb1b4214262910c3aa3b792d3d3264f6f08dfd8f83a20a10"
+    },
+    {
+      "source": "trunk-store/journal-store.js",
+      "release": "core/trunk-store/journal-store.js",
+      "sha256": "8813aaf47dfafa520bae585d2deef44dcaa659a430a3c6c215f13f296865ef04"
+    },
+    {
+      "source": "work-next/adapter.js",
+      "release": "core/work-next/adapter.js",
+      "sha256": "2218fbaf5b0c8cda658344d3918fcb05ecf9ba6f9cdc2209ca603963e2ea79bc"
+    },
+    {
+      "source": "work-next/archive-logs.js",
+      "release": "core/work-next/archive-logs.js",
+      "sha256": "9b1546bcb79bdeeee4a84e027ac60f5fe17af8115c13167c5a1d53f7538e6a43"
+    },
+    {
+      "source": "work-next/context.js",
+      "release": "core/work-next/context.js",
+      "sha256": "3fc6f14b3cf5efa40d4e2e4cd462570b8a1c8c956d6bc732818541d7ce65a66f"
+    },
+    {
+      "source": "work-next/engine.js",
+      "release": "core/work-next/engine.js",
+      "sha256": "5bb132d021b05c89c1a68ef75b74a88c77ba8d905d8eb1aa83c2e01900fc0df5"
+    },
+    {
+      "source": "work-next/model.js",
+      "release": "core/work-next/model.js",
+      "sha256": "eae182cc8eb09ae3c5592652d368793179b520238aaffb1947c9644cdd7e9472"
+    },
+    {
+      "source": "work-next/review-evidence.js",
+      "release": "core/work-next/review-evidence.js",
+      "sha256": "e963a380af65e1c63953bbafea366bb812ff42044dd349a85883b34966bf06c5"
+    },
+    {
+      "source": "work-next/source-evidence.js",
+      "release": "core/work-next/source-evidence.js",
+      "sha256": "140a3b11d6a39ceb5f03d0ce16b6ddc6ede7dd271d69323daf22dd4ab75aaa28"
+    },
+    {
+      "source": "work-root.js",
+      "release": "core/work-root.js",
+      "sha256": "3d9cbadf004f18c47da9d9aee4e887d5d0def8d75cb64af8e0f9cbd6d7e10805"
+    },
+    {
+      "source": "packages/portal-trunk/index.js",
+      "release": "index.js",
+      "transformation": "relative imports into exported core/",
+      "sha256": "bccb4649cadb4cd8cf2a4727d70dc550ed9471cad15b68aac6ac344bc05824f1"
+    },
+    {
+      "source": "packages/portal-trunk/app.js",
+      "release": "app.js",
+      "sha256": "692b5aea7eff3a9f9e85ba7ea8e2b648ef9ae4821ca6d859d0903a5391459c6d"
+    },
+    {
+      "source": "packages/portal-trunk/http.js",
+      "release": "http.js",
+      "sha256": "c1c4bdefef8dc7e5e4c444f2d663c4a11e50bac863ba9b24ea577e74222e6b7d"
+    },
+    {
+      "source": "packages/portal-trunk/mcp.js",
+      "release": "mcp.js",
+      "sha256": "a5a9309e6d5a7ab7dee11c72007c24fc570038688d64737c3044cdbce6cc7e84"
+    },
+    {
+      "source": "packages/portal-trunk/cli.js",
+      "release": "cli.js",
+      "sha256": "c41d1628af5fb6e95aa781c103f93ac4a907a21be2e847a7330caf85aad906c8"
+    },
+    {
+      "source": "packages/portal-trunk/build-jail.js",
+      "release": "build-jail.js",
+      "sha256": "0e7ce72b59efa584f493fe56b42fa673c90cb7c8e852f8300fc2a696dd9a5ed5"
+    },
+    {
+      "source": "packages/portal-trunk/demo.js",
+      "release": "demo.js",
+      "sha256": "0bd4b5f2216c2c65b62004b0a9c9c27463463fee84053ba350f29328c2061a72"
+    },
+    {
+      "source": "packages/portal-trunk/test/release-regression.js",
+      "release": "test/release-regression.js",
+      "sha256": "b0b524cdc7d821d748e741cfeafdf38cd4b50614d6be3c5a7c608ccd7733174a"
+    },
+    {
+      "source": "packages/portal-trunk/README.md",
+      "release": "README.md",
+      "sha256": "24bf39d47ebf6b0d13c49d00f4df1bed0d2d18d53b3394777397d05a3071fd21"
+    },
+    {
+      "source": "packages/portal-trunk/LICENSE",
+      "release": "LICENSE",
+      "sha256": "ffcca38841adb694b6f380647e15f17c446a4d1656fed51a1e2041d064c94cc8"
+    },
+    {
+      "source": "packages/portal-trunk/THIRD_PARTY_NOTICES.md",
+      "release": "THIRD_PARTY_NOTICES.md",
+      "sha256": "12d2a2d94aea91d3c6852dd45b1099f70377dcb73823b0e171fdb6c756b4a6a2"
+    },
+    {
+      "source": "packages/portal-trunk/SECURITY.md",
+      "release": "SECURITY.md",
+      "sha256": "153dae630747cf5b341123b9bd1f864d7bf9bfab3af59076d3973c8eac215f16"
+    },
+    {
+      "source": "packages/portal-trunk/PROVENANCE.md",
+      "release": "PROVENANCE.md",
+      "sha256": "3a109b4eedff427fcb21b046e41c5c95bc932e82d4d576513d6bfafc85a6eabe"
+    },
+    {
+      "source": "packages/portal-trunk/package.json",
+      "release": "package.json",
+      "sha256": "72d99734066825f9d38fa20da75843eb7e60188a7c4620b5b7e607617b5f5c5b"
+    },
+    {
+      "source": "packages/portal-trunk/package-lock.json",
+      "release": "package-lock.json",
+      "sha256": "8f318d722e38e9f67311869cfe4afb454acfa457fafe69eb4f95bf103c34dd7f"
+    },
+    {
+      "source": "packages/portal-trunk/web/app.js",
+      "release": "web/app.js",
+      "sha256": "208e628231da8502406c13a964f7d98f6ab44cda76dd51b948495efae978d07f"
+    },
+    {
+      "source": "packages/portal-trunk/web/index.html",
+      "release": "web/index.html",
+      "sha256": "eb406a19d78f1899074cf3efc334b7db223edd0b76c968dc460d844f673887b6"
+    },
+    {
+      "source": "packages/portal-trunk/web/style.css",
+      "release": "web/style.css",
+      "sha256": "f0501d23fe5a2b4a279a268632baa99062e1b6733663361c057a5d968a527ff2"
+    }
+  ]
+}

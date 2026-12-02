@@ -1,0 +1,4 @@
+node_modules/
+.portal-trunk/
+core/runtime/run-jail
+*.tgz
