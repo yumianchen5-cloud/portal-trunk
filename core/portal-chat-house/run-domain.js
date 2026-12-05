@@ -18,8 +18,31 @@ const { spawn } = require('child_process');
 const SANDBOX = require('./run-sandbox');
 const { aggregateNormalizedUsage } = require('../core-next/usage');
 
-const EXECUTORS = new Set(['script', 'agent', 'dsh']);
-const isAgentEngine = engine => engine === 'agent' || engine === 'dsh';
+const EXECUTORS = new Set(['script', 'agent']);
+// Narrow compatibility gate: fold historical 'dsh' executor names at the outer
+// boundary (incoming requests & persisted legacy records) so Run Core only ever
+// handles 'script' and 'agent'.
+function normalizeExecutor(value, fallback = 'script') {
+  const raw = String(value == null || value === '' ? fallback : value).trim();
+  return raw === 'dsh' ? 'agent' : raw;
+}
+function normalizeLegacyRunRecord(raw) {
+  if (!raw || typeof raw !== 'object') return raw;
+  if (raw.engine === 'dsh') raw.engine = 'agent';
+  if (raw.resume && raw.resume.engine === 'dsh') raw.resume.engine = 'agent';
+  if (raw.workflow && Array.isArray(raw.workflow.steps)) {
+    for (const step of raw.workflow.steps) {
+      if (step && step.executor === 'dsh') step.executor = 'agent';
+      if (step && step.resume && step.resume.engine === 'dsh') step.resume.engine = 'agent';
+    }
+  }
+  if (Array.isArray(raw.attempts)) {
+    for (const attempt of raw.attempts) {
+      if (attempt && attempt.engine === 'dsh') attempt.engine = 'agent';
+    }
+  }
+  return raw;
+}
 const OPEN_STATES = new Set(['queued', 'running']);
 const SCRIPT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 const SCRIPT_OUTPUT_LIMIT = 512 * 1024;
@@ -118,7 +141,7 @@ function normalizeWorkflow(steps, { task, executor, route } = {}) {
     if (kind === 'task') {
       step.task = String(src.task != null ? src.task : (raw.length === 1 ? task : '')).trim();
       if (!step.task) throw fail('RUN_WORKFLOW_TASK_REQUIRED', 'task step 缺少要做的事：' + id);
-      step.executor = String(src.executor || executor || 'script').trim();
+      step.executor = normalizeExecutor(src.executor || executor, 'script');
       if (!EXECUTORS.has(step.executor)) throw fail('RUN_EXECUTOR_INVALID', '不认识的执行器：' + step.executor);
       const stepRoute = src.route && typeof src.route === 'object' ? src.route : (raw.length === 1 ? route : null);
       if (stepRoute) step.route = clone(stepRoute);
@@ -232,7 +255,7 @@ function readRunFile(runsDir,id) {
   if(!runId||!file)return null;
   try {
     const row=JSON.parse(fs.readFileSync(file,'utf8'));
-    return row&&canonicalRunId(row.id)===runId?row:null;
+    return row&&canonicalRunId(row.id)===runId?normalizeLegacyRunRecord(row):null;
   } catch (_) { return null; }
 }
 function* runFiles(runsDir) {
@@ -354,7 +377,7 @@ function projectRunUsageReceipts(run,{attempt=null}={}) {
   return [...byAttempt].map(([number,events])=>{
     const last=events.at(-1),parts=events.map(event=>event.rawUsage);
     const executed=run.attempts?.find(row=>row.n===number);
-    const executor=executed?.engine || run.engine || 'dsh';
+    const executor=executed?.engine || run.engine || 'agent';
     return {
       requestId:'portal-run:'+run.id+':'+number,runId:run.id,attempt:number,
       conversationId:run.scope?.conversationId||'',actorId:run.actorId,
@@ -474,6 +497,7 @@ function createPortalRunDomain({
     if (candidate === sourceRoot) throw fail('RUN_WORKSPACE_EXCLUDE_INVALID', 'workspace exclude 不能等于整个源码根目录');
     return inside(candidate, sourceRoot);
   }) : [];
+  const runner = agentRunner || dshRunner || null;
   const runsDir = path.join(root, 'runs');
   const liveChildren = new Map();
   const agentHandles = new Map();
@@ -511,7 +535,7 @@ function createPortalRunDomain({
     // only legitimate resume path. The same applies to a script whose spawn
     // failed before it wrote a pid.
     const orphaned=raw.status==='running'&&(
-      isAgentEngine(raw.engine)?!agentHandles.has(raw.id)
+      raw.engine==='agent'?!agentHandles.has(raw.id)
         :!liveChildren.has(raw.id)&&(!raw.pid||!alive(raw.pid))
     );
     ensureWorkflow(raw);
@@ -641,7 +665,7 @@ function createPortalRunDomain({
     }
     return out;
   }
-  // 内核级只读盘 + 可写工作区（Landlock），与 DSH agent、house.ops run-scoped exec
+  // 内核级只读盘 + 可写工作区（Landlock），与 Portal 原生干活工具、house.ops run-scoped exec
   // 共用同一份实现（run-sandbox.js），不各写一套。
   const jailReady = () => SANDBOX.ready(jail);
 
@@ -688,11 +712,12 @@ function createPortalRunDomain({
     if (!text && !(Array.isArray(steps) && steps.length)) throw fail('RUN_TASK_REQUIRED', 'run 需要 task 或 workflow steps');
     const kind = String(origin && origin.kind || '');
     if (kind !== 'chat' && kind !== 'work') throw fail('RUN_ORIGIN_INVALID', 'run 来源只能是 chat 或 work');
-    if (!EXECUTORS.has(String(executor))) throw fail('RUN_EXECUTOR_INVALID', '不认识的执行器：' + String(executor));
-    const workflow = normalizeWorkflow(steps, { task: text, executor: String(executor), route });
+    const normalizedExecutor = normalizeExecutor(executor, 'script');
+    if (!EXECUTORS.has(normalizedExecutor)) throw fail('RUN_EXECUTOR_INVALID', '不认识的执行器：' + String(executor));
+    const workflow = normalizeWorkflow(steps, { task: text, executor: normalizedExecutor, route });
     const first = workflow.steps[0];
     const canonicalTask = text || (first.kind === 'task' ? first.task : String(label || first.label || first.id));
-    const canonicalEngine = first.kind === 'task' ? first.executor : String(executor);
+    const canonicalEngine = first.kind === 'task' ? first.executor : normalizedExecutor;
     const workflowHash = crypto.createHash('sha256').update(JSON.stringify(workflow.steps.map(step => ({
       id:step.id,kind:step.kind,label:step.label||'',task:step.task||'',executor:step.executor||'',route:step.route||null,next:step.next||null,prompt:step.prompt||''
     })))).digest('hex');
@@ -1037,6 +1062,54 @@ function createPortalRunDomain({
   //   · 本次 run 自己跑过一次成功的脚本（exit 0），用 verify() 把它连同当时的文件 hash 记下来；
   //   · 或者这张施工当前轮已经在 canonical Work 里有验证记录（coding_finish 的 verification）。
   // 代码在验证之后又变过，旧证据一律作废（RUN_MERGE_VERIFY_STALE）——不拿过期的测试放行。
+  function claimedWorkspaceRoots(run) {
+    const ws = workspaceFor(run);
+    const out = [];
+    if (!sourceRoot) return out;
+    for (const claim of claimPaths(run)) {
+      const target = normPath(claim);
+      if (!inside(target, sourceRoot)) continue;
+      const rel = path.relative(sourceRoot, target);
+      const wsTarget = rel ? path.resolve(ws, rel) : ws;
+      if (inside(wsTarget, ws)) out.push(wsTarget);
+    }
+    return unique(out);
+  }
+  function claimedWorkspaceWritablePaths(run) {
+    const ws = workspaceFor(run);
+    const tmpDir = path.join(ws, 'tmp');
+    const spillDir = path.join(ws, '.portal-spill');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    fs.mkdirSync(spillDir, { recursive: true });
+    const out = [tmpDir, spillDir];
+    for (const wsTarget of claimedWorkspaceRoots(run)) {
+      if (fs.existsSync(wsTarget)) out.push(wsTarget);
+    }
+    return unique(out);
+  }
+  function unclaimedDirtyFiles(run) {
+    if (!sourceRoot || run.scope.kind !== 'work') return [];
+    const ws = workspaceFor(run);
+    const claimedRoots = claimedWorkspaceRoots(run);
+    const ignoredRoots = [
+      path.join(ws, '.materialized'),
+      path.join(ws, 'tmp'),
+      path.join(ws, '.portal-spill'),
+      path.join(ws, 'node_modules'),
+      path.join(ws, '.git'),
+    ];
+    const dirty = [];
+    for (const wsFile of walkFiles(ws)) {
+      if (ignoredRoots.some(dir => inside(wsFile, dir))) continue;
+      if (claimedRoots.some(root => inside(wsFile, root))) continue;
+      const rel = path.relative(ws, wsFile);
+      const repoFile = path.resolve(sourceRoot, rel);
+      const repoHash = fs.existsSync(repoFile) ? sha256File(repoFile) : null;
+      const wsHash = sha256File(wsFile);
+      if (wsHash !== repoHash) dirty.push(rel.replace(/\\/g, '/'));
+    }
+    return dirty.sort();
+  }
   function verifiedFiles(run) {
     const files = {};
     for (const claim of claimPaths(run)) {
@@ -1054,6 +1127,14 @@ function createPortalRunDomain({
     // 验证只能证明「某一批确切的字节跑通过」：取最近一次成功 attempt 自己记下的字节证明。
     // 不能只凭『历史上有过一次 exit 0』就现签当前 hash —— 那样成功之后改了代码再 verify，
     // 会把没跑过的新版本签成已验。
+    const dirtyUnclaimed = unclaimedDirtyFiles(run);
+    if (dirtyUnclaimed.length) {
+      return {
+        ok: false, code: 'RUN_VERIFY_UNCLAIMED_DIRTY',
+        reason: '工作副本里存在未认领的文件改动，测试环境与拟合入内容不一致：' + dirtyUnclaimed.slice(0, 5).join('、'),
+        dirty: dirtyUnclaimed,
+      };
+    }
     const succeeded = (run.attempts || []).filter(a => a && a.status === 'succeeded' && Number(a.exitCode) === 0 && a.filesAfter && typeof a.filesAfter === 'object');
     const lastOk = succeeded.length ? succeeded[succeeded.length - 1] : null;
     const files = lastOk ? clone(lastOk.filesAfter) : null;
@@ -1304,22 +1385,19 @@ function createPortalRunDomain({
 
     const gate = authorize({ runId: run.id, action: 'exec', actorId: run.actorId });
     if (!gate.ok) throw fail(gate.code, gate.reason);
-    if (isAgentEngine(run.engine)) {
-      const native = Boolean(agentRunner && (run.engine === 'agent' || !dshRunner));
-      const runner = native ? agentRunner : dshRunner;
+    if (run.engine === 'agent') {
       if (typeof runner?.start !== 'function') {
-        throw fail('RUN_EXECUTOR_UNAVAILABLE', run.engine === 'dsh' ? 'DSH 执行器还没接上' : 'Agent 执行器还没接上');
+        throw fail('RUN_EXECUTOR_UNAVAILABLE', 'Agent 执行器还没接上');
       }
-      if (native && typeof runner.preflight === 'function') {
+      if (typeof runner.preflight === 'function') {
         const ready = runner.preflight(run);
         if (!ready.ok) throw fail(ready.code, ready.error);
         if (ready.route) step.route = run.route = clone(ready.route);
       }
-      if (native && run.engine === 'dsh') step.executor = run.engine = 'agent';
       const token = typeof issueCredential === 'function' ? issueCredential(run) : null;
       const workContext=workContextFor(run);
-      const attempt = beginAttempt(run, run.engine);
-      attempt.runtimeKind = native ? 'sdk' : 'dsh';
+      const attempt = beginAttempt(run, 'agent');
+      attempt.runtimeKind = 'sdk';
       const stamp=authorityStamp(workContext);
       if(stamp)attempt.workStamp=stamp;
       const next = (id) => loadRaw(id) || run;
@@ -1400,6 +1478,7 @@ function createPortalRunDomain({
               },
             },
             authorizeTool: (action, absolute) => delegateAuthority('parent-tool', { action, path: absolute }),
+            commandWritableRoots: run.scope.kind === 'work' && sourceRoot ? () => claimedWorkspaceWritablePaths(run) : null,
           });
         })
         .then(out => settle(!(out && out.ok === false), out))
@@ -1416,7 +1495,7 @@ function createPortalRunDomain({
             }
             return;
           }
-          settle(false, { error: String(err && err.message || err), code: String(err?.code || (run.engine === 'dsh' ? 'RUN_DSH_FAILED' : 'RUN_AGENT_FAILED')) });
+          settle(false, { error: String(err && err.message || err), code: String(err?.code || 'RUN_AGENT_FAILED') });
         });
       agentHandles.set(run.id, {
         abort: async () => {
@@ -1435,7 +1514,8 @@ function createPortalRunDomain({
     if (!jailReady()) throw fail('RUN_SANDBOX_UNAVAILABLE', '任务隔离组件不可用（runtime/run-jail），没有它不能保证脚本只写自己的工作区');
     const attempt = beginAttempt(run, 'script');
     const cwd = workspaceFor(run);
-    const jailed = SANDBOX.wrapArgv('bash', ['-c', run.task], [cwd, '/dev/null'], jail);
+    const scriptRw = run.scope.kind === 'work' && sourceRoot ? [...claimedWorkspaceWritablePaths(run), '/dev/null'] : [cwd, '/dev/null'];
+    const jailed = SANDBOX.wrapArgv('bash', ['-c', run.task], scriptRw, jail);
     const child = spawnImpl(jailed.bin, jailed.args, {
       cwd, env: { ...childEnv(run.spawn && run.spawn.env, cwd), HOUSE_RUN_ID: run.id, HOUSE_RUN_ATTEMPT: String(attempt.n), HOUSE_RUN_RESUME: attempt.n > 1 ? '1' : '0' },
       stdio: ['ignore', 'pipe', 'pipe'], detached: true,
@@ -1507,7 +1587,7 @@ function createPortalRunDomain({
 
   // ---------- 续跑 ----------
   function canContinueCompleted(run) {
-    if(run.status!=='succeeded'||!isAgentEngine(run.engine)||run.scope?.kind!=='work')return false;
+    if(run.status!=='succeeded'||run.engine!=='agent'||run.scope?.kind!=='work')return false;
     const current=workContextFor(run);
     return !!current&&!checkedWorkContext(run,current).ok;
   }

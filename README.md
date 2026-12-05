@@ -10,9 +10,13 @@ Repository and issue tracker: yumianchen5-cloud/portal-trunk on GitHub. Security
 
 Commercial licensing and general inquiries: yumianchen5@gmail.com
 
+### 0.1.2
+
+Work-mode agent commands now write only to the files or directories claimed by the active Workset, with temporary and spill paths kept separate. Verification refuses unclaimed workspace changes so the bytes tested are the bytes eligible to merge. Legacy `dsh` executor records are normalized at the compatibility boundary into the native `agent` executor, and the public release regression now tests the current `agentRunner` path.
+
 ### 0.1.1
 
-Run lists and details now agree when a worker disconnects. The workshop explains incomplete stops and lets you retry the stop. Hosts can keep passing a `dshRunner` to `createPortalTrunk`; usage follows the executor that ran each attempt, even when a workflow later switches to a script.
+Run lists and details now agree when a worker disconnects. The workshop explains incomplete stops and lets you retry the stop. Hosts can inject an `agentRunner` through `createPortalTrunk`; usage follows the executor that ran each attempt, even when a workflow later switches to a script.
 
 ## Five-minute demo
 
@@ -98,7 +102,7 @@ Work methods and positional arguments mirror the canonical engine:
 
 Read current work and its context before mutation. A review requires coverage of every current requirement, fresh non-contract evidence references, and required source read receipts: a requirement cannot prove itself by citing its own contract. A carried blocking obligation can be closed only with resolvedObligations entries that name fresh current evidence; an id alone is not authority. File-touch Worksets stop at Final Review even when cardsDone is empty; pure no-file support work may close without review. The author cannot review their own work unless the authenticated controller explicitly grants the current round an exception. Low-level Work Core fails closed for AI-proxied human decisions unless the host explicitly installs an authority verifier; the public app accepts human decisions only from the authenticated controller.
 
-Every public Run binds to a canonical identity and a claimed, active Workset. The default executor is a real shell script. A host can inject a DSH runner through createPortalTrunk; no model, subscription, provider secret, DSH binary or AI account is included.
+Every public Run binds to a canonical identity and a claimed, active Workset. The default executor is a real shell script. A host can inject an agentRunner through createPortalTrunk; no model, subscription, provider secret, external agent binary or AI account is included.
 
 ## Boundaries
 

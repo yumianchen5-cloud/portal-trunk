@@ -64,7 +64,7 @@
     {
       "source": "portal-chat-house/run-domain.js",
       "release": "core/portal-chat-house/run-domain.js",
-      "sha256": "a4457d890b6eedf7c1152e2ba614b9b85965e26077c9e475f28cabaf2c1dce54"
+      "sha256": "ec022ae90996e7a7f4824b7ac3f6198982bd11a286c229b7279633459cec518d"
     },
     {
       "source": "portal-chat-house/run-sandbox.js",
@@ -190,7 +190,7 @@
     {
       "source": "packages/portal-trunk/app.js",
       "release": "app.js",
-      "sha256": "692b5aea7eff3a9f9e85ba7ea8e2b648ef9ae4821ca6d859d0903a5391459c6d"
+      "sha256": "e2793e6fcf5e09a8809185139f07a1bb0b4d54ea95d8244ddd3cf49fe56bbdc7"
     },
     {
       "source": "packages/portal-trunk/http.js",
@@ -220,12 +220,12 @@
     {
       "source": "packages/portal-trunk/test/release-regression.js",
       "release": "test/release-regression.js",
-      "sha256": "38dd0cad56f710f545fc2b55af61c89c253a000db024226783588daba645d0f2"
+      "sha256": "fec72fb48937836dbe45048845f432afa091149f8e747ffac67d29b192ecaf12"
     },
     {
       "source": "packages/portal-trunk/README.md",
       "release": "README.md",
-      "sha256": "192b78c2f424bfc66303fc53a99f7d7a9d3772c056c7044c43957df83b6bb51a"
+      "sha256": "4998715cf1659b9778d7798238f85d47ea3c44fe7e599ab2cfb0355975f5c9ec"
     },
     {
       "source": "packages/portal-trunk/LICENSE",
@@ -250,12 +250,12 @@
     {
       "source": "packages/portal-trunk/package.json",
       "release": "package.json",
-      "sha256": "928e1f0380aeb5293dbe35be0f3b6878fd562b906fd3646f723d8a407018acfe"
+      "sha256": "a6427cb95966144bc7df3c719b139d0d6bc2777a59043ddaa96bf87da8a46859"
     },
     {
       "source": "packages/portal-trunk/package-lock.json",
       "release": "package-lock.json",
-      "sha256": "a8187e11f57c17091ec14035f66b5a4e2302ace1ed736602bf50d91960f20f0b"
+      "sha256": "f4b0bc35453cbdc29754ef90483062eeb86c8423ae1a9acf20605bda6753fc72"
     },
     {
       "source": "packages/portal-trunk/web/app.js",

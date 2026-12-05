@@ -12,7 +12,7 @@ const WORK_METHODS=Object.freeze([
   'circleCreate','circleUpdate','circleAdd','circleRemove','circleNote','circleNoteClose',
   'circleDelete','logWrite','logUpdate','logDelete'
 ]);
-function createPortalTrunk({dataDir,workspaceSource,jail,dshRunner=null}={}){
+function createPortalTrunk({dataDir,workspaceSource,jail,agentRunner=null,dshRunner=null}={}){
   if(!dataDir)throw fail('DATA_DIR_REQUIRED');
   const data=path.resolve(dataDir),workspace=path.resolve(workspaceSource||path.join(data,'workspace'));
   if(contains(workspace,data))throw fail('DATA_WORKSPACE_OVERLAP','Keep the state directory outside the source workspace');
@@ -31,7 +31,7 @@ function createPortalTrunk({dataDir,workspaceSource,jail,dshRunner=null}={}){
     const realWorkspace=realTarget(workspace);
     const sourcePathDeniedReason=candidate=>contains(realWorkspace,realTarget(String(candidate).replace(/[\\/]$/,'')))?null:'outside configured PORTAL_TRUNK_WORKSPACE';
     W=Core.createWorkNextAdapter({workRoot,members,ownerId,dataDir:data,freeWritePrefixes:[],sourcePathDeniedReason});
-    R=Core.createPortalRunDomain({root:path.join(data,'execution'),workAuthority:W,workspaceSource:workspace,jail,dshRunner,env:{PATH:process.env.PATH||'/usr/bin:/bin',LANG:process.env.LANG||'C.UTF-8'}});
+    R=Core.createPortalRunDomain({root:path.join(data,'execution'),workAuthority:W,workspaceSource:workspace,jail,agentRunner:agentRunner||dshRunner,env:{PATH:process.env.PATH||'/usr/bin:/bin',LANG:process.env.LANG||'C.UTF-8'}});
   }
   if(root.read().world.identities.length)install();
   function initialize(){
