@@ -18,7 +18,8 @@ const { spawn } = require('child_process');
 const SANDBOX = require('./run-sandbox');
 const { aggregateNormalizedUsage } = require('../core-next/usage');
 
-const EXECUTORS = new Set(['script', 'dsh']);
+const EXECUTORS = new Set(['script', 'agent', 'dsh']);
+const isAgentEngine = engine => engine === 'agent' || engine === 'dsh';
 const OPEN_STATES = new Set(['queued', 'running']);
 const SCRIPT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 const SCRIPT_OUTPUT_LIMIT = 512 * 1024;
@@ -276,7 +277,7 @@ function projectRunDelegates(run) {
         parentStepId: event.parentStepId || null,
         attempt: Number.isInteger(event.attempt) ? event.attempt : null,
         role: String(event.role || 'delegate'),
-        executor: String(event.executor || run.engine || 'dsh'),
+        executor: String(event.executor || run.engine || 'agent'),
         route: event.route ? clone(event.route) : (run.route ? clone(run.route) : null),
         mode: event.mode === 'write' ? 'write' : 'read',
         status: String(event.status || 'running'),
@@ -296,6 +297,7 @@ function projectRunDelegates(run) {
       order.push(id);
     }
     if (event.parentStepId) cur.parentStepId = event.parentStepId;
+    if (event.traceRef?.parentDelegateId) cur.parentDelegateId = event.traceRef.parentDelegateId;
     if (Number.isInteger(event.attempt)) cur.attempt = event.attempt;
     if (event.role) cur.role = String(event.role);
     if (event.executor) cur.executor = String(event.executor);
@@ -351,10 +353,12 @@ function projectRunUsageReceipts(run,{attempt=null}={}) {
   }
   return [...byAttempt].map(([number,events])=>{
     const last=events.at(-1),parts=events.map(event=>event.rawUsage);
+    const executed=run.attempts?.find(row=>row.n===number);
+    const executor=executed?.engine || run.engine || 'dsh';
     return {
       requestId:'portal-run:'+run.id+':'+number,runId:run.id,attempt:number,
       conversationId:run.scope?.conversationId||'',actorId:run.actorId,
-      runtimeKind:'dsh',providerConnectionId:last.providerConnectionId||null,
+      runtimeKind:executed?.runtimeKind || (executor==='agent'?'sdk':executor),providerConnectionId:last.providerConnectionId||null,
       modelId:last.modelId||run.route?.modelId||'',createdAt:last.at,timestamp:Date.parse(last.at)||0,
       rawUsage:last.rawUsage,rawUsageParts:parts,responseUsage:aggregateNormalizedUsage(parts)
     };
@@ -448,6 +452,7 @@ function readRunUsageReceipts(runsDir) {
 function createPortalRunDomain({
   root,
   workAuthority = null,
+  agentRunner = null,
   dshRunner = null,
   workspaceSource = null,
   workspaceExcludePaths = [],
@@ -471,7 +476,7 @@ function createPortalRunDomain({
   }) : [];
   const runsDir = path.join(root, 'runs');
   const liveChildren = new Map();
-  const dshHandles = new Map();
+  const agentHandles = new Map();
   const stopping = new Map();
   fs.mkdirSync(runsDir, { recursive: true });
   const fileOf = id => {
@@ -499,15 +504,14 @@ function createPortalRunDomain({
   function loadRaw(id) {
     return readRunFile(runsDir,id);
   }
-  function load(id) {
-    const raw = loadRaw(id);
+  function recoverLost(raw) {
     if (!raw) return null;
-    // A DSH run has no OS pid in the canonical record. After a House restart
+    // An agent run has no OS pid in the canonical record. After a House restart
     // its in-process handler is gone; leaving it forever "running" hides the
     // only legitimate resume path. The same applies to a script whose spawn
     // failed before it wrote a pid.
     const orphaned=raw.status==='running'&&(
-      raw.engine==='dsh'?!dshHandles.has(raw.id)
+      isAgentEngine(raw.engine)?!agentHandles.has(raw.id)
         :!liveChildren.has(raw.id)&&(!raw.pid||!alive(raw.pid))
     );
     ensureWorkflow(raw);
@@ -520,10 +524,15 @@ function createPortalRunDomain({
         step.endedAt = raw.finishedAt;
         step.result = { code: 'RUN_LOST', error: '进程不在了，没有拿到退出码' };
       }
-      raw.events = [...(raw.events || []), { seq: (raw.events || []).length + 1, at: now(), kind: 'lost', stepId: step && step.id || null, text: '进程不在了，没有拿到退出码' }];
+      const attempt = raw.attempts?.at(-1);
+      if (attempt?.status === 'running') endAttempt(raw, attempt, 'lost', { note: '进程不在了，没有拿到退出码' });
+      appendEvent(raw, 'lost', { stepId: step?.id || null, attempt: attempt?.n, text: '进程不在了，没有拿到退出码' });
       write(raw);
     }
     return raw;
+  }
+  function load(id) {
+    return recoverLost(loadRaw(id));
   }
   function mustLoad(id) {
     const run = load(String(id || ''));
@@ -770,7 +779,7 @@ function createPortalRunDomain({
   }
 
   // ---------- 授写：唯一的判断点 ----------
-  function authorize({ runId, action, path: target, actorId } = {}) {
+  function authorize({ runId, action, path: target, actorId, delegateId = null } = {}) {
     const run = mustLoad(runId);
     if (actorId && String(actorId) !== run.actorId) throw fail('RUN_ACTOR_MISMATCH', '这次执行属于 ' + run.actorId);
     const what = String(action || '').trim();
@@ -785,6 +794,15 @@ function createPortalRunDomain({
           ? '这是共享仓库的路径；要改共享代码，先去会议室认领施工'
           : '这次执行只能写自己的工作区；要合入共享代码，走这次执行的合入',
       };
+    }
+    if ((run.status === 'running' || delegateId) && ((what === 'exec' && !delegateId) || (what === 'write' && target))) {
+      const writer = projectRunDelegates(run).find(other =>
+        other.attempt === (run.resume?.attempt || run.attempts?.at(-1)?.n || 1) && other.mode === 'write' &&
+        ['queued', 'running'].includes(other.status) && other.delegateId !== delegateId &&
+        (what === 'exec' || !other.files.length || other.files.some(file => pathsOverlap(target, path.resolve(canonicalWorkspace,file)))));
+      if (writer) return {ok:false,code:'RUN_DELEGATE_WRITE_CONFLICT',reason:delegateId
+        ? '写侧子代理范围与 ' + writer.delegateId + ' 重叠'
+        : '文件正在由子代理写入；主任务应先收取结果再写同一资源或执行脚本'};
     }
     if (run.scope.kind === 'work') {
       if (!workAuthority || typeof workAuthority.canWriteFile !== 'function') {
@@ -832,7 +850,7 @@ function createPortalRunDomain({
     if (who !== run.actorId) throw fail('RUN_ACTOR_MISMATCH', '子代理必须继承父执行身份：' + run.actorId);
     const normMode = String(mode || 'read').toLowerCase() === 'write' ? 'write' : 'read';
     if (normMode !== 'write') return { ok: true, runId: run.id, mode: 'read' };
-    const execGate = authorize({ runId: run.id, action: 'exec', actorId: who });
+    const execGate = authorize({ runId: run.id, action: 'exec', actorId: who, delegateId });
     if (!execGate.ok) return execGate;
     const targetFiles = Array.isArray(files) ? files.map(f => String(f || '').trim()).filter(Boolean) : [];
     const canonicalWorkspace=workspaceFor(run);
@@ -841,26 +859,8 @@ function createPortalRunDomain({
     if (!targetFiles.length) return {ok:false,code:'RUN_DELEGATE_FILES_REQUIRED',reason:'写侧子代理需要明确文件范围'};
     for (const f of targetFiles) {
       const fullPath = path.isAbsolute(f) ? f : (targetWs ? path.join(targetWs, f) : f);
-      const fileGate = authorize({ runId: run.id, action: 'write', path: fullPath, actorId: who });
+      const fileGate = authorize({ runId: run.id, action: 'write', path: fullPath, actorId: who, delegateId });
       if (!fileGate.ok) return fileGate;
-    }
-    const activeDelegates = projectRunDelegates(run).filter(d => ['queued','running'].includes(d.status) && d.mode === 'write' && d.delegateId !== String(delegateId || ''));
-    for (const other of activeDelegates) {
-      const otherWs = normPath(other.workspace || canonicalWorkspace);
-      if (targetWs && otherWs && targetWs !== otherWs) continue;
-      const otherFiles = Array.isArray(other.files) ? other.files : [];
-      if (!targetFiles.length || !otherFiles.length) {
-        return { ok: false, code: 'RUN_DELEGATE_WRITE_CONFLICT', reason: '同一工作区已有活跃写侧子代理（' + other.delegateId + '），禁止并行抢写' };
-      }
-      for (const f1 of targetFiles) {
-        const p1 = path.isAbsolute(f1) ? f1 : (targetWs ? path.join(targetWs, f1) : f1);
-        for (const f2 of otherFiles) {
-          const p2 = path.isAbsolute(f2) ? f2 : (otherWs ? path.join(otherWs, f2) : f2);
-          if (pathsOverlap(p1, p2)) {
-            return { ok: false, code: 'RUN_DELEGATE_WRITE_CONFLICT', reason: '写侧子代理范围与 ' + other.delegateId + ' 重叠：' + f1 };
-          }
-        }
-      }
     }
     return { ok: true, runId: run.id, mode: 'write', files: targetFiles, workspace: targetWs || null };
   }
@@ -916,7 +916,7 @@ function createPortalRunDomain({
     });
     if (payload.toolActivity) {
       const t=payload.toolActivity;
-      appendEvent(run,'tool',{source:'dsh-delegate',delegateId,attempt:attemptNo,toolName:t.name,toolCallId:t.callId||null,status:t.status,resultPreview:String(t.summary||'').slice(0,600)||null});
+      appendEvent(run,'tool',{source:(payload.executor||previous?.executor||run.engine)+'-delegate',delegateId,attempt:attemptNo,toolName:t.name,toolCallId:t.callId||null,status:t.status,resultPreview:String(t.summary||'').slice(0,600)||null});
     }
     if (payload.usage && typeof payload.usage === 'object') {
       appendEvent(run, 'usage', {
@@ -925,6 +925,7 @@ function createPortalRunDomain({
         usageKey: payload.usageKey || ('delegate:' + delegateId + ':' + (payload.traceRef?.callId || status)),
         includedInParent: payload.usageIncludedInParent === true,
         rawUsage: clone(payload.usage),
+        providerConnectionId: payload.route?.provider || previous?.route?.provider || run.route?.provider || null,
         modelId: payload.route?.modelId || previous?.route?.modelId || run.route?.modelId || null,
       });
     }
@@ -1293,7 +1294,7 @@ function createPortalRunDomain({
     ensureWorkflow(run);
     if (actorId && String(actorId) !== run.actorId) throw fail('RUN_ACTOR_MISMATCH', '这次执行属于 ' + run.actorId);
     if (!OPEN_STATES.has(run.status)) throw fail(run.status==='waiting'?'RUN_GATE_WAITING':'RUN_NOT_STARTABLE', run.status==='waiting'?'当前 workflow 正在等 gate 决定':'这次执行已经结束：' + run.status);
-    if (run.status === 'running' && ((run.pid && alive(run.pid)) || dshHandles.has(run.id))) return clone(run);
+    if (run.status === 'running' && ((run.pid && alive(run.pid)) || agentHandles.has(run.id))) return clone(run);
     const step = currentWorkflowStep(run);
     if (!step || step.kind !== 'task') throw fail('RUN_WORKFLOW_STEP_NOT_EXECUTABLE', '当前 workflow step 不是可执行任务');
     run.engine = step.executor;
@@ -1303,11 +1304,22 @@ function createPortalRunDomain({
 
     const gate = authorize({ runId: run.id, action: 'exec', actorId: run.actorId });
     if (!gate.ok) throw fail(gate.code, gate.reason);
-    if (run.engine === 'dsh') {
-      if (!dshRunner || typeof dshRunner.start !== 'function') throw fail('RUN_EXECUTOR_UNAVAILABLE', 'DSH 执行器还没接上');
+    if (isAgentEngine(run.engine)) {
+      const native = Boolean(agentRunner && (run.engine === 'agent' || !dshRunner));
+      const runner = native ? agentRunner : dshRunner;
+      if (typeof runner?.start !== 'function') {
+        throw fail('RUN_EXECUTOR_UNAVAILABLE', run.engine === 'dsh' ? 'DSH 执行器还没接上' : 'Agent 执行器还没接上');
+      }
+      if (native && typeof runner.preflight === 'function') {
+        const ready = runner.preflight(run);
+        if (!ready.ok) throw fail(ready.code, ready.error);
+        if (ready.route) step.route = run.route = clone(ready.route);
+      }
+      if (native && run.engine === 'dsh') step.executor = run.engine = 'agent';
       const token = typeof issueCredential === 'function' ? issueCredential(run) : null;
       const workContext=workContextFor(run);
-      const attempt = beginAttempt(run, 'dsh');
+      const attempt = beginAttempt(run, run.engine);
+      attempt.runtimeKind = native ? 'sdk' : 'dsh';
       const stamp=authorityStamp(workContext);
       if(stamp)attempt.workStamp=stamp;
       const next = (id) => loadRaw(id) || run;
@@ -1325,13 +1337,13 @@ function createPortalRunDomain({
       const setResume = (resume) => { const r = currentAttempt(); if(r){r.resume = {...r.resume,...resume};const step=currentWorkflowStep(r);if(step)step.resume=clone(r.resume);write(r);} };
       run.status = 'running';
       run.updatedAt = now();
-      run.resume = { engine: 'dsh', runtimeSessionId: (run.resume && run.resume.runtimeSessionId) || null, attempt: attempt.n };
-      appendEvent(run, 'started', { engine: 'dsh', attempt: attempt.n, credential: token ? 'run-scoped' : 'identity' });
+      run.resume = { engine: run.engine, runtimeSessionId: (run.resume && run.resume.runtimeSessionId) || null, attempt: attempt.n };
+      appendEvent(run, 'started', { engine: run.engine, attempt: attempt.n, credential: token ? 'run-scoped' : 'identity' });
       write(run);
       const settle = (ok, result) => {
         const r = next(run.id);
         if (r.status!=='running' || r.finishedAt || r.resume?.attempt !== attempt.n) return;
-        dshHandles.delete(run.id);
+        agentHandles.delete(run.id);
         if (ok && projectRunDelegates(r).some(d=>d.attempt===attempt.n&&['queued','running'].includes(d.status))) {
           ok=false;result={...result,ok:false,code:'RUN_DELEGATE_INCOMPLETE',error:'父执行结束时仍有未完成子代理，请读取现场并续跑'};
         }
@@ -1348,8 +1360,7 @@ function createPortalRunDomain({
           const freshness=checkedWorkContext(run,workContextFor(run));
           if(!freshness.ok)return {...freshness,error:freshness.reason};
           const canonicalWorkspace=workspaceFor(run);
-          return dshRunner.start({ run: clone(run), env: childEnv({}, canonicalWorkspace), token, emit, setResume, workContext,
-            delegateAuthority: (op,payload) => {
+          const delegateAuthority = (op,payload) => {
               if (!currentAttempt()) return {ok:false,code:'RUN_NOT_RUNNING',reason:'父执行已结束'};
               if (op === 'start') return recordDelegate(run.id,{...payload,attempt:attempt.n,parentStepId:step.id});
               if (op === 'event') {
@@ -1358,12 +1369,8 @@ function createPortalRunDomain({
                 return recordDelegate(run.id,{...payload,attempt:attempt.n,parentStepId:step.id});
               }
               if(op==='parent-tool'){
-                const live=next(run.id),writers=projectRunDelegates(live).filter(d=>d.attempt===attempt.n&&d.mode==='write'&&['queued','running'].includes(d.status));
-                const liveWorkspace=workspaceFor(live);
-                const target=payload.path?path.resolve(liveWorkspace,payload.path):null;
-                if(writers.some(d=>payload.action==='exec'||(target&&d.files.some(f=>pathsOverlap(target,path.resolve(liveWorkspace,f))))))
-                  return {ok:false,code:'RUN_DELEGATE_WRITE_CONFLICT',reason:'文件正在由子代理写入；主任务应先收取结果再写同一资源或执行脚本'};
-                return {ok:true};
+                const target = payload.path ? path.resolve(canonicalWorkspace, payload.path) : null;
+                return authorize({runId:run.id,action:payload.action,path:target,actorId:run.actorId});
               }
               if (op !== 'tool') return {ok:false,code:'RUN_DELEGATE_OPERATION_INVALID',reason:'未知子代理操作'};
               const live=next(run.id),policy=projectRunDelegates(live).find(d=>d.delegateId===payload.delegateId);
@@ -1378,14 +1385,49 @@ function createPortalRunDomain({
               if(!inside(real,realTarget(liveWorkspace)))return {ok:false,code:'RUN_DELEGATE_SCOPE_DENIED',reason:'文件解析到父工作区之外'};
               const allowed=policy.files.some(f=>inside(real,realTarget(path.resolve(liveWorkspace,f))));
               if(!allowed) return {ok:false,code:'RUN_DELEGATE_SCOPE_DENIED',reason:'文件超出当前子代理已声明范围'};
-              return authorizeDelegate({runId:live.id,delegateId:policy.delegateId,mode:'write',files:policy.files,workspace:liveWorkspace,actorId:live.actorId});
-            }
+              return authorize({runId:live.id,action:'write',path:real,actorId:live.actorId,delegateId:policy.delegateId});
+          };
+          return runner.start({
+            run: clone(run), workspace: canonicalWorkspace, env: childEnv({}, canonicalWorkspace),
+            token, emit, setResume, workContext, delegateAuthority,
+            previousDelegates: projectRunDelegates(run).filter(delegate =>
+              delegate.parentStepId === step.id && delegate.attempt < attempt.n),
+            continuationScope: {
+              directory: path.dirname(canonicalWorkspace), stepId: step.id, attempt: attempt.n,
+              isCurrent: () => {
+                const live = next(run.id);
+                return live.resume?.attempt === attempt.n && ['running', 'stopping'].includes(live.status);
+              },
+            },
+            authorizeTool: (action, absolute) => delegateAuthority('parent-tool', { action, path: absolute }),
           });
         })
         .then(out => settle(!(out && out.ok === false), out))
-        .catch(err => { completionError=err;settle(false, { error: String(err && err.message || err), code: String(err && err.code || 'RUN_DSH_FAILED') }); });
-      dshHandles.set(run.id, {
-        abort: async () => { if (dshRunner && typeof dshRunner.abort === 'function') await dshRunner.abort(run.id); await completion; if(completionError?.code==='RUN_STOP_INCOMPLETE')throw completionError; },
+        .catch(err => {
+          completionError = err;
+          if (err?.code === 'RUN_STOP_INCOMPLETE') {
+            if (typeof revokeCredential === 'function') revokeCredential(run.id);
+            const live = currentAttempt();
+            if (live) {
+              live.status = 'stopping';
+              live.stop = { confirmed: false, error: String(err.message) };
+              appendEvent(live, 'stopping', { reason: live.stop.error });
+              write(live);
+            }
+            return;
+          }
+          settle(false, { error: String(err && err.message || err), code: String(err?.code || (run.engine === 'dsh' ? 'RUN_DSH_FAILED' : 'RUN_AGENT_FAILED')) });
+        });
+      agentHandles.set(run.id, {
+        abort: async () => {
+          if (typeof completionError?.retryCleanup === 'function') {
+            await completionError.retryCleanup();
+            completionError = null;
+          }
+          if (typeof runner.abort === 'function') await runner.abort(run.id);
+          await completion;
+          if (completionError?.code === 'RUN_STOP_INCOMPLETE') throw completionError;
+        },
       });
       return clone(run);
     }
@@ -1465,7 +1507,7 @@ function createPortalRunDomain({
 
   // ---------- 续跑 ----------
   function canContinueCompleted(run) {
-    if(run.status!=='succeeded'||run.engine!=='dsh'||run.scope?.kind!=='work')return false;
+    if(run.status!=='succeeded'||!isAgentEngine(run.engine)||run.scope?.kind!=='work')return false;
     const current=workContextFor(run);
     return !!current&&!checkedWorkContext(run,current).ok;
   }
@@ -1530,16 +1572,17 @@ function createPortalRunDomain({
     // Persist the admission fence BEFORE signalling or awaiting any child.
     run.status='stopping';run.updatedAt=now();run.stop={requestedAt:now(),reason:String(reason),confirmed:false};
     if(typeof revokeCredential==='function')revokeCredential(run.id);
+    appendEvent(run, 'stopping', { reason: String(reason) });
     write(run);
     const operation=(async()=>{
       try{
-        const child=liveChildren.get(run.id),handle=dshHandles.get(run.id);
+        const child=liveChildren.get(run.id),handle=agentHandles.get(run.id);
         let timer;
         try { await Promise.race([
           Promise.all([child?SANDBOX.stopProcessGroupAndWait(child):null,handle?handle.abort():null]),
           new Promise((_,reject)=>{timer=setTimeout(()=>reject(fail('RUN_STOP_INCOMPLETE','Task cleanup did not finish')),7000);})
         ]); } finally { clearTimeout(timer); }
-        liveChildren.delete(run.id);dshHandles.delete(run.id);
+        liveChildren.delete(run.id);agentHandles.delete(run.id);
         const current=loadRaw(run.id)||run;
         current.status='interrupted';current.finishedAt=now();current.result={reason:String(reason)};
         current.stop={...current.stop,confirmed:true,confirmedAt:now()};
@@ -1591,12 +1634,12 @@ function createPortalRunDomain({
   }
   function list({ actorId = null, conversationId = null, workRef = null, kind = null, status = null, limit = 50 } = {}) {
     const rows = [];
-    for(const run of runFiles(runsDir)){
-      if (actorId && run.actorId !== actorId) continue;
-      ensureWorkflow(run);
-      if (conversationId && run.scope?.conversationId !== conversationId) continue;
-      if (workRef && run.scope?.workRef !== workRef) continue;
-      if (kind && (run.scope || {}).kind !== kind) continue;
+    for(const stored of runFiles(runsDir)){
+      if (actorId && stored.actorId !== actorId) continue;
+      if (conversationId && stored.scope?.conversationId !== conversationId) continue;
+      if (workRef && stored.scope?.workRef !== workRef) continue;
+      if (kind && stored.scope?.kind !== kind) continue;
+      const run = recoverLost(stored);
       if (status && run.status !== status) continue;
       rows.push({ id: run.id, actorId: run.actorId, engine: run.engine, route:clone(run.route||null), status: run.status, task: run.task, label: run.label || '', scope: clone(run.scope), createdAt: run.createdAt, updatedAt: run.updatedAt, exitCode: run.exitCode, result: clone(run.result || null), resume: clone(run.resume || null), attempts: (run.attempts || []).length, workflow:workflowView(run) });
     }

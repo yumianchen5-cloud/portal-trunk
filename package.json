@@ -1,6 +1,6 @@
 {
   "name": "portal-trunk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Canonical Identity, Work and isolated Run for local human and AI collaboration",
   "license": "PolyForm-Noncommercial-1.0.0",
   "main": "index.js",

@@ -8,7 +8,7 @@
 //
 // 三个地方必须走同一套（否则就有一条逃逸路）：
 //   · 脚本执行器（run-domain.js 的 script 分支）
-//   · DSH agent（dsh-runtime.js，它的内建 bash）
+//   · Portal 原生干活工具（work-tools.js 的 run_command）
 //   · run token 经 House MCP 调用的 house.ops exec（server.js）
 //
 // 语义：整个根只读；只有显式列出的目录可写。读仍然放行，因为改测真实源码需要读。
@@ -52,7 +52,7 @@ function shellLine(command, rwDirs, jail = DEFAULT_JAIL) {
   return [String(jail), '/'].concat(writable(rwDirs), ['--', 'bash', '-c', String(command == null ? '' : command)]).map(shq).join(' ');
 }
 
-// argv 形式，给直接 spawn 的调用方（脚本执行器、DSH）。
+// argv 形式，给直接 spawn 的调用方（脚本执行器、原生干活工具）。
 function wrapArgv(bin, args, rwDirs, jail = DEFAULT_JAIL) {
   return {
     bin: String(jail),
@@ -61,7 +61,7 @@ function wrapArgv(bin, args, rwDirs, jail = DEFAULT_JAIL) {
 }
 
 // Real run processes are launched in distinct process groups. Stopping only
-// their shell / DSH parent leaves browser/tool grandchildren behind.
+// their shell / agent parent leaves browser/tool grandchildren behind.
 function stopProcessGroup(child, signal = 'SIGTERM') {
   if (!child) return false;
   const pid = Number(child.pid);

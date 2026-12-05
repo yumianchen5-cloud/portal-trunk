@@ -4,6 +4,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {createPortalTrunk}=require('../app');
+const {projectRunUsageReceipts}=require('../index');
 
 async function run(){
   const root=path.resolve(__dirname,'..');
@@ -26,7 +27,28 @@ async function run(){
     fs.mkdirSync(path.join(workspace,'src','data'),{recursive:true});
     fs.writeFileSync(path.join(workspace,'src','data','fixture.txt'),'source-data\n');
 
-    const app=createPortalTrunk({dataDir,workspaceSource:workspace});
+    let retriedStops=0;
+    const dshRunner={
+      preflight(){throw new Error('the legacy adapter must not enter native preflight');},
+      async start({run,emit,delegateAuthority}){
+        assert.equal(run.engine,'dsh');
+        if(run.task==='incomplete-stop'){
+          throw Object.assign(new Error('fixture cleanup pending'),{
+            code:'RUN_STOP_INCOMPLETE',
+            async retryCleanup(){retriedStops++;},
+          });
+        }
+        const target='src/data/fixture.txt';
+        assert.equal(delegateAuthority('parent-tool',{action:'write',path:target}).ok,true);
+        assert.equal(delegateAuthority('start',{delegateId:'writer',mode:'write',files:[target],status:'running'}).ok,true);
+        assert.equal(delegateAuthority('parent-tool',{action:'write',path:target}).code,'RUN_DELEGATE_WRITE_CONFLICT');
+        assert.equal(delegateAuthority('event',{delegateId:'writer',status:'succeeded'}).ok,true);
+        emit('usage',{providerConnectionId:'fixture-connection',modelId:'fixture-model',rawUsage:{inputTokens:2,outputTokens:1}});
+        return{ok:true,text:'Legacy executor finished'};
+      },
+    };
+    const options={dataDir,workspaceSource:workspace,dshRunner};
+    let app=createPortalTrunk(options);
     const {tokens}=app.initialize();
     const call=(actor,action,input)=>app.call(tokens[actor],action,input);
     const work=(actor,method,...args)=>call(actor,'work.call',{method,args});
@@ -96,6 +118,56 @@ async function run(){
           assert.equal(fs.existsSync(devProbe),false,'/dev/shm is host-writable but not writable from the default jail');
         }finally{fs.rmSync(devProbe,{force:true});}
       }
+
+      async function waitForRun(id){
+        const deadline=Date.now()+12000;
+        for(;;){
+          const {run}=await call('worker','run.read',{id});
+          if(!['queued','running'].includes(run.status))return run;
+          if(Date.now()>deadline)throw new Error('Run did not settle '+id);
+          await new Promise(resolve=>setTimeout(resolve,20));
+        }
+      }
+
+      const mixed=await call('worker','run.create',{workRef:job.id,executor:'dsh',steps:[
+        {id:'external',task:'legacy fixture',executor:'dsh'},
+        {id:'local',task:'printf script-finished',executor:'script'},
+      ],idempotencyKey:'release-mixed-update'});
+      await call('worker','run.start',{id:mixed.id});
+      const mixedResult=await waitForRun(mixed.id);
+      assert.equal(mixedResult.status,'succeeded',JSON.stringify(mixedResult.result));
+      assert.deepEqual(mixedResult.attempts.map(attempt=>attempt.engine),['dsh','script']);
+      assert.equal(projectRunUsageReceipts(mixedResult)[0].runtimeKind,'dsh');
+
+      const pending=await call('worker','run.create',{workRef:job.id,executor:'dsh',task:'incomplete-stop'});
+      await call('worker','run.start',{id:pending.id});
+      const stopping=await waitForRun(pending.id);
+      assert.equal(stopping.status,'stopping');
+      assert.equal(stopping.stop.confirmed,false);
+      assert.match(stopping.stop.error,/fixture cleanup pending/);
+      const stopped=await call('worker','run.abort',{id:pending.id});
+      assert.equal(stopped.status,'interrupted');
+      assert.equal(stopped.stop.confirmed,true);
+      assert.equal(retriedStops,1);
+
+      const lost=await call('worker','run.create',{workRef:job.id,executor:'dsh',task:'restart-fixture'});
+      await app.close();
+      const oldRecord=path.join(dataDir,'execution','runs',lost.id+'.json');
+      const old=JSON.parse(fs.readFileSync(oldRecord,'utf8'));
+      old.status='running';
+      old.workflow.steps[0].status='running';
+      old.attempts=[{n:1,engine:'dsh',stepId:old.workflow.steps[0].id,status:'running',startedAt:new Date().toISOString()}];
+      old.resume={engine:'dsh',attempt:1};
+      fs.writeFileSync(oldRecord,JSON.stringify(old));
+      app=createPortalTrunk(options);
+      const {runs}=await call('worker','state');
+      assert.equal(runs.find(row=>row.id===lost.id).status,'lost','a lost worker must be visible before opening Run detail');
+      const stale=(await call('worker','run.read',{id:lost.id})).run;
+      assert.equal(stale.attempts[0].status,'lost');
+      await call('worker','run.resume',{id:lost.id});
+      const continued=await waitForRun(lost.id);
+      assert.equal(continued.status,'succeeded',JSON.stringify(continued.result));
+      assert.deepEqual(continued.attempts.map(attempt=>attempt.status),['lost','succeeded']);
 
       await work('worker','workFinish',job.id,{
         log:'generic data source copied',

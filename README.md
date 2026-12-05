@@ -10,6 +10,10 @@ Repository and issue tracker: yumianchen5-cloud/portal-trunk on GitHub. Security
 
 Commercial licensing and general inquiries: yumianchen5@gmail.com
 
+### 0.1.1
+
+Run lists and details now agree when a worker disconnects. The workshop explains incomplete stops and lets you retry the stop. Hosts can keep passing a `dshRunner` to `createPortalTrunk`; usage follows the executor that ran each attempt, even when a workflow later switches to a script.
+
 ## Five-minute demo
 
 Requires Node.js 20+, Linux with Landlock, a C compiler and `flock` (usually provided by util-linux). Run as a regular, dedicated user.

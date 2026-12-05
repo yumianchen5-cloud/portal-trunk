@@ -64,12 +64,12 @@
     {
       "source": "portal-chat-house/run-domain.js",
       "release": "core/portal-chat-house/run-domain.js",
-      "sha256": "ec6a486ece0b94f5b7268b618f112a30db2532bb70d2b30ab8387a942617a0fa"
+      "sha256": "a4457d890b6eedf7c1152e2ba614b9b85965e26077c9e475f28cabaf2c1dce54"
     },
     {
       "source": "portal-chat-house/run-sandbox.js",
       "release": "core/portal-chat-house/run-sandbox.js",
-      "sha256": "9ded01047e0d8d5a31bf2b822823e30b2d71e008c954e9c9a39fcad96a175014"
+      "sha256": "a893d07546c8387292ad76644e895ac307fbe8c30ca62cfd5b35ae8f4aade23c"
     },
     {
       "source": "runtime/artifact-index.js",
@@ -220,12 +220,12 @@
     {
       "source": "packages/portal-trunk/test/release-regression.js",
       "release": "test/release-regression.js",
-      "sha256": "b0b524cdc7d821d748e741cfeafdf38cd4b50614d6be3c5a7c608ccd7733174a"
+      "sha256": "38dd0cad56f710f545fc2b55af61c89c253a000db024226783588daba645d0f2"
     },
     {
       "source": "packages/portal-trunk/README.md",
       "release": "README.md",
-      "sha256": "24bf39d47ebf6b0d13c49d00f4df1bed0d2d18d53b3394777397d05a3071fd21"
+      "sha256": "192b78c2f424bfc66303fc53a99f7d7a9d3772c056c7044c43957df83b6bb51a"
     },
     {
       "source": "packages/portal-trunk/LICENSE",
@@ -250,17 +250,17 @@
     {
       "source": "packages/portal-trunk/package.json",
       "release": "package.json",
-      "sha256": "72d99734066825f9d38fa20da75843eb7e60188a7c4620b5b7e607617b5f5c5b"
+      "sha256": "928e1f0380aeb5293dbe35be0f3b6878fd562b906fd3646f723d8a407018acfe"
     },
     {
       "source": "packages/portal-trunk/package-lock.json",
       "release": "package-lock.json",
-      "sha256": "8f318d722e38e9f67311869cfe4afb454acfa457fafe69eb4f95bf103c34dd7f"
+      "sha256": "a8187e11f57c17091ec14035f66b5a4e2302ace1ed736602bf50d91960f20f0b"
     },
     {
       "source": "packages/portal-trunk/web/app.js",
       "release": "web/app.js",
-      "sha256": "208e628231da8502406c13a964f7d98f6ab44cda76dd51b948495efae978d07f"
+      "sha256": "1fdd86e7dcef319ece72685700ab00593ffc4cb3e02044dd1e1a536bad67cb05"
     },
     {
       "source": "packages/portal-trunk/web/index.html",
@@ -270,7 +270,7 @@
     {
       "source": "packages/portal-trunk/web/style.css",
       "release": "web/style.css",
-      "sha256": "f0501d23fe5a2b4a279a268632baa99062e1b6733663361c057a5d968a527ff2"
+      "sha256": "951878670ce6d86f27bfc9dde33a6d41bbcd38525a688868720160c64df0617d"
     }
   ]
 }

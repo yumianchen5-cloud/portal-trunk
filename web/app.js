@@ -47,13 +47,14 @@ async function renderRun(){
   const lastMerge=(run.events||[]).filter(e=>e.kind==='merged'||e.kind==='rolledback').at(-1);
   const merged=lastMerge?.kind==='merged',rolledback=lastMerge?.kind==='rolledback';
   const output=(run.events||[]).filter(e=>['stdout','stderr'].includes(e.kind)).map(e=>e.text||'').join('');
-  const notes=[output||('Exit code: '+(run.exitCode??'pending')),run.verification?.ok?'Exact file bytes verified.':'',merged?'Changes merged into the source workspace.':'',rolledback?'Last merge rolled back.':'',run.result?.error||''].filter(Boolean);
+  const notes=[output||('Exit code: '+(run.exitCode??'pending')),run.verification?.ok?'Exact file bytes verified.':'',merged?'Changes merged into the source workspace.':'',rolledback?'Last merge rolled back.':'',run.stop?.error||run.result?.error||''].filter(Boolean);
   $('taskOutput').textContent=notes.join('\n');
   $('taskEvidence').textContent=JSON.stringify(detail,null,2);
   const actions=$('taskActions');actions.replaceChildren();
   const options=[];
   if(run.status==='queued')options.push(['Start','run.start']);
   if(['queued','running'].includes(run.status))options.push(['Stop','run.abort']);
+  if(run.status==='stopping'&&run.stop?.error)options.push(['Retry stop','run.abort']);
   if(['failed','lost','interrupted','aborted'].includes(run.status))options.push(['Resume','run.resume']);
   if(run.status==='waiting')options.push(['Continue','run.advance']);
   if(run.status==='succeeded'){
@@ -62,7 +63,16 @@ async function renderRun(){
     if(merged)options.push(['Rollback','run.rollback']);
   }
   for(const [label,action]of options){
-    actions.append(button(label,async()=>{const result=await api(action,{id:currentRun,note:'Requested in Web workshop'});if(result?.ok===false)throw new Error(result.reason||result.code||result.error);feedback(label+' recorded');await renderRun();await refresh();}));
+    actions.append(button(label, async()=>{
+      try {
+        const result=await api(action,{id:run.id,note:'Requested in Web workshop'});
+        if(result?.ok===false)throw new Error(result.reason||result.code||result.error);
+        feedback(label+' recorded');
+      } finally {
+        if(currentRun===run.id)await renderRun();
+        await refresh();
+      }
+    }));
   }
 }
 async function openReview(item){
