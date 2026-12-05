@@ -1,8 +1,10 @@
 # PortalTrunk
 
-PortalTrunk is a local workbench for a human and multiple AI agents to get real work done without sharing one messy workspace. It keeps track of who is allowed to do what, gives each task its own controlled place to run, and leaves evidence another reviewer can inspect afterward. In plain terms: set the rules once, let agents work without stepping on each other, and check what actually happened before you trust the result.
+PortalTrunk is a local control plane for human + multi-agent work. It gives every participant a canonical identity and permission set, gives each Workset a controlled workspace, runs scripts or host-provided AI agents in isolated copies, and leaves evidence another reviewer can inspect after a restart.
 
-A local workshop for humans and AI agents: canonical identities and permissions, shared work, isolated execution, and evidence you can read after a restart.
+Use it when multiple AI agents need to work on real files without sharing one mutable workspace or trusting hidden side effects. Humans define the rules; workers claim only the files they need; Run verifies exact bytes before merge; reviewers can inspect requirements, source receipts, logs, and execution evidence before approving the result.
+
+The same local core is available through Web, CLI, HTTP, and MCP. The public package contains Identity / Permission + Work + Run. It does not ship a model, provider account, private memory backend, production Portal UI, or vendor-specific agent runtime.
 
 PortalTrunk is source-available under PolyForm Noncommercial 1.0.0. Commercial use requires a separate authorization from the repository owner. See LICENSE.
 
