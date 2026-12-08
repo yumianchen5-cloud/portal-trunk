@@ -26,6 +26,8 @@ module.exports={
   createWorkThreads:require('./core/work-thread').createWorkThreads,
   createWorkSearch:require('./core/work-search').createWorkSearch,
   createWorkToolset:require('./core/portal-chat-house/work-tools').createWorkToolset,
+  workstationContract:require('./core/workstation-contract'),
+  createWorkstationApplication:require('./core/workstation-application').createWorkstationApplication,
   ...require('./core/portal-chat-house/run-domain'),
   sandbox:require('./core/portal-chat-house/run-sandbox'),
   usage:require('./core/core-next/usage'),

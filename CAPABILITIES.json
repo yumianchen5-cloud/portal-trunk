@@ -1,6 +1,96 @@
 {
-  "schema": "portal-trunk.capabilities.v2",
+  "schema": "portal-trunk.capabilities.v3",
   "product": "PortalTrunk Workstation",
+  "source": "canonical-workstation-contract",
+  "work": {
+    "required": [
+      "contract",
+      "read",
+      "planner_read",
+      "candidate_read",
+      "search",
+      "item_read",
+      "design_read",
+      "item_create",
+      "item_update",
+      "design_write",
+      "card_finish",
+      "card_reopen",
+      "coding_claim",
+      "coding_release",
+      "handoff",
+      "work_start",
+      "work_scope",
+      "current_truth_gc",
+      "work_withdraw",
+      "work_finish",
+      "review_submit",
+      "impact_read",
+      "fix_start",
+      "fix_finish",
+      "core_write",
+      "candidate_verdict",
+      "review_verdict",
+      "allow_self",
+      "drop",
+      "delete",
+      "wait_note",
+      "wait_alert_ack",
+      "prereq_ack",
+      "wait_clear",
+      "relate",
+      "unrelate",
+      "resolve_prerequisite",
+      "constraint_ack",
+      "circle_read",
+      "circle_create",
+      "circle_update",
+      "circle_add",
+      "circle_remove",
+      "circle_delete",
+      "circle_merge",
+      "decision_write",
+      "issue_write",
+      "idea_write",
+      "note_close",
+      "log_write",
+      "log_update",
+      "log_delete",
+      "work_message_send",
+      "work_message_read",
+      "work_message_reply",
+      "work_message_mark_seen",
+      "work_message_mark_handled",
+      "work_message_update",
+      "work_message_delete",
+      "execute",
+      "run_read",
+      "run_wait",
+      "run_control"
+    ],
+    "housePrivate": {
+      "continuity_detach": "House Brain continuity projection; a standalone workstation has no Brain memory bucket to detach."
+    }
+  },
+  "identity": [
+    "read",
+    "create",
+    "display",
+    "role",
+    "lifecycle",
+    "control",
+    "grant",
+    "key.issue",
+    "key.revoke"
+  ],
+  "workspace": [
+    "read_file",
+    "write_file",
+    "edit_file",
+    "glob",
+    "grep",
+    "run_command"
+  ],
   "surfaces": [
     "mcp",
     "web",
@@ -10,65 +100,5 @@
   "locales": [
     "en",
     "zh-CN"
-  ],
-  "domains": {
-    "identity": [
-      "read",
-      "create",
-      "display",
-      "role",
-      "lifecycle",
-      "control",
-      "grant",
-      "key.issue",
-      "key.revoke"
-    ],
-    "work": [
-      "card",
-      "design",
-      "workset",
-      "fix",
-      "review",
-      "log",
-      "circle"
-    ],
-    "execution": [
-      "execute",
-      "run_read",
-      "run_wait",
-      "run_control",
-      "verify",
-      "merge",
-      "rollback"
-    ],
-    "messages": [
-      "list",
-      "thread",
-      "pending",
-      "send",
-      "read",
-      "reply",
-      "markSeen",
-      "markHandled",
-      "update",
-      "remove"
-    ],
-    "search": [
-      "work",
-      "design",
-      "review",
-      "work_log",
-      "work_message",
-      "execution",
-      "fix"
-    ],
-    "workspace": [
-      "read_file",
-      "write_file",
-      "edit_file",
-      "glob",
-      "grep",
-      "run_command"
-    ]
-  }
+  ]
 }

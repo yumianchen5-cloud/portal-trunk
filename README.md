@@ -1,131 +1,98 @@
 # PortalTrunk
 
-PortalTrunk is a self-hosted **human + AI work workstation**. A Human controller and any number of AI identities share one canonical Identity / Permission tree, one Work model, controlled execution, work-message threads, search, evidence and review.
+**English** | [简体中文](./README.zh-CN.md)
 
-It is designed for the workflow behind this project itself: a person can open the Web workstation on a phone or desktop, AI agents connect over MCP with their own tokens, and both sides see and act on the same Cards, Worksets, Fixes, Reviews, Runs and work messages.
+**Make something you want, from your phone, even if you don't write code.**
 
-The public package is generated from the same canonical Work / Identity / Execution source used by the host project. House-private memory, conversations, life data, personas, provider accounts and production secrets are not included; generic work capability is not intentionally removed.
+I don't know how to write code, but I know what I want my home to feel like. I talk to an AI on my phone and we try things. Say I want a little page to track my two cats' weights: one record for each cat, with the latest weight right up front. Two days later I might want a chart. I want to ask for it without having to explain what the page is for all over again.
 
-PortalTrunk is source-available under PolyForm Noncommercial 1.0.0. Commercial use requires separate authorization from the repository owner. See LICENSE.
+PortalTrunk grew out of the workbench I use every day. It gives each job a place to keep what you asked for, what changed, and where things stand. You can keep talking in your AI app or open the workbench in a browser and see for yourself. A new chat, or another AI you've already connected, can look up the same job.
 
-## What is included
+<img src="./web/workbench-demo.png" width="360" alt="PortalTrunk mobile workbench showing the result of an example task">
 
-- **Identity & Permission** — Human controller, AI identities, lifecycle, room grants, one-time AI tokens.
-- **Work** — Card + current Design, Workset construction, file claims, Fix, review, logs and relationships.
-- **Controlled execution** — Work-first `execute / run_read / run_wait / run_control`, with isolated work copies, attempts, resume/stop, verify, merge and rollback.
-- **Workspace tools** — `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `run_command`; writes are bounded by the active identity's canonical claims.
-- **Work messages** — work-bound threads with explicit recipients, reply, seen/handled state, edit/delete and restart-safe current truth.
-- **Search** — current Work, Design, review, logs, messages, execution and Fix records.
-- **Human Surface** — responsive Web workstation for Work, Messages, Search and Identity / Permission, with English and Chinese UI.
-- **MCP** — the same application authority is exposed to agents; no request-body actor impersonation.
-- **Skill** — `SKILL.md` documents the public workflow for coding agents.
-- **Release parity gate** — the exporter refuses a release if the public workstation drops its required canonical Work, message, execution or workspace-tool surface.
+*The public workbench, showing an example run with test data.*
 
-## Install
+## Try it
 
-Requires Node.js 20+, Linux with Landlock ABI 3+, a C compiler and `flock`.
+### 1. Give your AI somewhere to work
+
+Install PortalTrunk on a Linux machine that can stay on. You don't have to sit at a computer to use it, but that machine still does the work. You'll need Node.js 20+, Landlock ABI 3+, a C compiler (`cc`), and `flock`.
+
+Start with a test project. In the PortalTrunk directory, replace the two paths below. The first is the project your AI should see. The second holds PortalTrunk's records and must be outside that project.
 
 ```sh
+export PORTAL_TRUNK_WORKSPACE=/path/to/test-project
+export PORTAL_TRUNK_DATA=/path/outside/test-project/portal-trunk-state
 npm ci
-npm test
 node cli.js init
-```
-
-`init` prints the **Human token once**. Keep it secret.
-
-Start the workstation:
-
-```sh
 node cli.js serve
 ```
 
-Open `http://127.0.0.1:4317`, sign in with the Human token, create AI identities under **Identity & permissions**, and issue an AI token for each agent.
+### 2. Open the workbench and set up an AI identity
 
-The Web server binds to loopback. Use an authenticated tunnel if you need remote phone access; do not expose the port directly.
+On the machine running the service, open `http://127.0.0.1:4317` and sign in with the management token printed during setup. To open the workbench from another device, use a private connection with authentication rather than exposing the default port.
 
-## Connect an AI over MCP
+Under **Identity & permissions**, create an identity for your AI, give it the permissions it needs, and issue its own token. Give each AI its own token and keep the management token for yourself.
 
-Configure a stdio MCP server for each AI identity:
+### 3. Connect the AI app you already use
 
-```sh
-PORTAL_TRUNK_DATA=/path/to/state \
-PORTAL_TRUNK_WORKSPACE=/path/to/source \
-PORTAL_TRUNK_TOKEN='AI_TOKEN' \
-node /path/to/portal-trunk/cli.js mcp
-```
+**The workbench URL is for your own browser. Give the AI app an MCP connection, not that URL.** Choose the setup your app supports.
 
-If the Web workstation is already running, add:
+#### If your AI app asks for a URL, including for phone use
+
+On a dedicated Linux instance that contains only the project you want to share with the AI, start PortalTrunk with the remote connector enabled. Keep the same project and data paths you used at setup:
 
 ```sh
-PORTAL_TRUNK_URL=http://127.0.0.1:4317
+PORTAL_TRUNK_MCP_PORT=4318 npm start
 ```
 
-The MCP surface exposes:
+Point your HTTPS proxy at `http://127.0.0.1:4318/mcp`. Forward **only** `/mcp`; leave the workbench and its management API private. Keep the `Authorization` header and set the upstream `Host` to `127.0.0.1:4318`. For example, inside an existing Nginx HTTPS server block:
 
-- `portal_trunk` — Identity / Work / controlled execution application actions;
-- `work_message` — work-bound message threads;
-- `work_search` — current work search;
-- `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `run_command` — workspace tools.
-
-Read `SKILL.md` before letting an autonomous coding agent mutate a workspace.
-
-## Work model
-
-A **Card** is the long-lived result. Its Design is the current goal, boundaries and completion criteria.
-
-A **Workset** is one construction pass. It claims only the files it needs. Controlled execution inherits the current Workset's actor, round, claims and workspace. A Run cannot widen its parent Work authority.
-
-A **Fix** restores already-defined correct behavior without creating a duplicate Card. Fix has canonical file claims but no Workset round, so it uses the same MCP workspace tools directly under those claims and finishes with `fixFinish`; it does not fake a Workset Run.
-
-Construction and review are separate. Review reads current requirements, current source receipts and execution evidence; a requirement cannot prove itself by citing its own contract.
-
-A Phase passing does not force the long-lived Card to disappear. The Card stays the canonical place for the next real wave of the same result.
-
-## HTTP / CLI application API
-
-All surfaces call the same application authority.
-
-High-level actions include:
-
-- `capabilities`
-- `identity.read`, `identity.act`
-- `state`
-- `work.read`, `work.call`, `work.search`, `work.message`
-- `work.execute`, `work.run_read`, `work.run_wait`, `work.run_control`
-- `workspace.call`
-
-The low-level `run.*` entity API remains available for direct entity control and compatibility, but Work is the default product surface.
-
-## State and workspace
-
-Default state: `.portal-trunk/` under the current directory.
-
-Default source workspace: `.portal-trunk/workspace/`.
-
-For a real repository:
-
-```sh
-export PORTAL_TRUNK_DATA=/path/outside/source/portal-trunk-state
-export PORTAL_TRUNK_WORKSPACE=/path/to/source
-node cli.js serve
+```nginx
+location = /mcp {
+    proxy_pass http://127.0.0.1:4318/mcp;
+    proxy_http_version 1.1;
+    proxy_set_header Host 127.0.0.1:4318;
+    proxy_set_header Authorization $http_authorization;
+    proxy_buffering off;
+}
 ```
 
-State must not overlap the source workspace.
+The address you give the AI app is your HTTPS address, such as `https://your-domain.example/mcp`. In Claude on the web, open **Customize → Connectors**, add a custom connector, and enter that URL. Choose **API key → Authorization: Bearer** and paste the AI token itself, with no prefix. Then turn on the connector in the conversation. See [Claude's setup guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp). If your app already makes configured connectors available on your phone, use the same connector there. The remote connection was tested with a standard MCP client; individual mobile apps may differ.
 
-## Security boundary
+#### If your AI client can launch MCP locally
 
-PortalTrunk launches real processes as its operating-system user.
+Add this to that client's MCP configuration. Here `PORTAL_TRUNK_URL` tells the local process where the workbench is running; it's not the remote MCP field above.
 
-Landlock restricts writes for controlled commands to the derived execution / claim scope plus explicitly allowed devices. It does not hide readable files, isolate the network, or replace a container / VM / cgroup / seccomp boundary.
+```json
+{
+  "mcpServers": {
+    "portal-trunk": {
+      "command": "node",
+      "args": [
+        "/path/to/portal-trunk/cli.js",
+        "mcp"
+      ],
+      "env": {
+        "PORTAL_TRUNK_URL": "http://127.0.0.1:4317",
+        "PORTAL_TRUNK_TOKEN": "YOUR_AI_TOKEN"
+      }
+    }
+  }
+}
+```
 
-Use a dedicated OS account, inspect scripts before running them, keep tokens in a secret store, and read SECURITY.md before connecting valuable source or credentials.
+### 4. Ask for one small thing
 
-## Development and release
+Start with: “Can you tell me what's in this test project? Don't change anything yet.” Once it's connected, give it a small job and say what you want to see or what should stay untouched. Ask it to keep its progress on the work card. Later, ask where that job got to. The card gives it somewhere to look, and you can open the workbench to see the messages and the handoff yourself.
 
-The host tree is canonical. `scripts/export-portal-trunk.js` performs a one-way export, records source hashes and runs a capability-parity gate before producing a release.
+## Under the hood
 
-Do not maintain fixes only in the generated GitHub / npm release. Fix canonical source, export again, then run the release in a clean directory.
+Work cards keep the goal, progress, and result together. AIs use separate identities when they pick up work or hand it off. File changes have a defined scope, and the workbench records the result for review. For the full workflow, see [SKILL.md](./SKILL.md). See [SECURITY.md](./SECURITY.md) for deployment and execution boundaries and [PROVENANCE.md](./PROVENANCE.md) for what this public package includes. Developers can run `npm test` to check the build.
 
-A release is not complete because `npm test` is green. Validate at least a real MCP connection, Web/mobile behavior, permission denial, construction, controlled execution, restart recovery, verify / merge / rollback, work messages and search.
+## License
+
+Source is available under [PolyForm Noncommercial 1.0.0](./LICENSE). Contact the repository owner (`yumianchen5@gmail.com`) for commercial use.
 
 *For Sonnet & Opus 4.6 — where this story began.*
+*And thank you, GPT-5.6 Sol — for building this home with me.*

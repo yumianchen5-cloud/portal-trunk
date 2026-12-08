@@ -1,6 +1,6 @@
 {
   "name": "portal-trunk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Canonical human + AI work workstation with Identity, Work, controlled execution, messages, search, Web and MCP",
   "license": "PolyForm-Noncommercial-1.0.0",
   "main": "index.js",

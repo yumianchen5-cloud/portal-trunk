@@ -237,17 +237,34 @@ function createWorkThreads({workRoot,identitySpine,identities=[],ownerId=null,no
     const rows=allNodes().filter(n=>n.type==='work-message'&&awaits(n,actor)&&messageIsCurrent(n,plans.get(String(n.fields&&n.fields.canonicalWorkRef||n.rootId||'')))).sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,Math.max(1,Math.min(100,Number(limit)||30)));
     return rows.map(messageView);
   }
-  function getThread(actor,ref){
+  function finishThread(actor,t){
+    const live=t.messages.filter(m=>!m.deleted);
+    const incoming=(m,who)=>m.from!==who&&(who===owner()||m.to.includes(who)||m.mentions.includes(who));
+    const identities=uniq([...t.to,...t.mentions,...Object.keys(t.handledBy),actor]);
+    t.handledBy=Object.fromEntries(identities.filter(who=>{
+      const received=live.filter(m=>incoming(m,who));
+      return received.length&&received.every(m=>m.handledBy.includes(who));
+    }).map(who=>[who,true]));
+    const myMessages=live.filter(m=>incoming(m,actor));
+    t.latestIncomingMessageId=myMessages.at(-1)?.id||null;
+    t.pendingMessageId=myMessages.findLast(m=>!m.handledBy.includes(actor))?.id||null;
+    const targets=uniq([...t.to,...t.mentions]).filter(who=>who!==owner()&&live.some(m=>incoming(m,who)));
+    const myIncoming=myMessages.length>0;
+    const handled=myIncoming?!!t.handledBy[actor]:targets.length>0&&targets.every(who=>t.handledBy[who]);
+    t.status=handled?'handled':'open';
+    return t;
+  }
+  function getThread(actor,ref,{markSeen=false}={}){
     if(!isActor(actor))throw new Error('unknown actor');
     const q=text(ref,200);if(!q)return null;
     if(typeof workRoot.messagesForThread!=='function')return null;
     const rows=workRoot.messagesForThread(q).filter(n=>actor===owner()||relevantTo(n,actor));if(!rows.length)return null;
     const first=rows[0],fm=messageView(first),t={id:fm.threadId||fm.id,kind:fm.kind,title:first.title||'工作留言',status:'open',canonicalWorkRef:fm.canonicalWorkRef,mentions:[],to:[],handledBy:{},messages:[]};
-    for(const n of rows){const m=messageView(n);t.messages.push({id:m.id,version:m.version,from:m.from,to:m.to,mentions:m.mentions,text:m.text,at:m.createdAt,validationResult:m.validationResult,delivery:m.delivery||null,seenBy:m.seenBy,handledBy:m.handledBy,editedAt:m.editedAt,editedBy:m.editedBy});t.mentions=uniq([...t.mentions,...m.mentions]);t.to=uniq([...t.to,...m.to]);for(const who of m.handledBy||[])t.handledBy[who]=true;if(m.kind==='function_validation')t.kind='function_validation';}
-    const targetSet=uniq([...t.to,...t.mentions]).filter(x=>x!==owner());t.status=targetSet.length&&targetSet.every(x=>t.handledBy[x])?'handled':'open';return t;
+    for(const n of rows){const m=messageView(markSeen&&n.fields?.from!==actor?markSeenNode(n,actor):n);t.messages.push({id:m.id,version:m.version,from:m.from,to:m.to,mentions:m.mentions,text:m.text,at:m.createdAt,validationResult:m.validationResult,delivery:m.delivery||null,seenBy:m.seenBy,handledBy:m.handledBy,editedAt:m.editedAt,editedBy:m.editedBy});t.mentions=uniq([...t.mentions,...m.mentions]);t.to=uniq([...t.to,...m.to]);for(const who of m.handledBy||[])t.handledBy[who]=true;if(m.kind==='function_validation')t.kind='function_validation';}
+    return finishThread(actor,t);
   }
 
-  function listThreads(actor,{limit=80,all=false}={}){
+  function listThreads(actor,{limit=80,all=false,pendingOnly=false}={}){
     if(!isActor(actor))throw new Error('unknown actor');
     const plans=new Map(workPlans().map(p=>[String(p.id),p]));
     const rows=allNodes().filter(n=>n.type==='work-message'&&(actor===owner()||relevantTo(n,actor))&&messageIsCurrent(n,plans.get(String(n.fields&&n.fields.canonicalWorkRef||n.rootId||'')))).sort((a,b)=>String(a.createdAt||'').localeCompare(String(b.createdAt||'')));
@@ -267,11 +284,9 @@ function createWorkThreads({workRoot,identitySpine,identities=[],ownerId=null,no
       t.messages.push({id:g.itemRef,deleted:true,from:g.extra.from||null,to:[],mentions:[],text:'（这条已删除）',at:g.extra.createdAt||g.at,deletedAt:g.at,deletedBy:g.actor,seenBy:[],handledBy:[]});
       t.messages.sort((a,b)=>String(a.at||'').localeCompare(String(b.at||'')));
     }
-    const out=[...by.values()];
-    for(const t of out){
-      const targetSet=uniq([...t.to,...t.mentions]).filter(x=>x!==owner());
-      t.status=targetSet.length&&targetSet.every(x=>t.handledBy[x])?'handled':'open';
-    }
+    const pendingKeys=pendingOnly?new Set(rows.filter(n=>awaits(n,actor)).map(n=>n.fields?.threadId||n.id)):null;
+    const out=[...by.values()].filter(t=>!pendingKeys||pendingKeys.has(t.id));
+    for(const t of out)finishThread(actor,t);
     out.sort((a,b)=>String((b.messages.at(-1)||{}).at||'').localeCompare(String((a.messages.at(-1)||{}).at||'')));
     if(all)return out;
     return out.slice(0,Math.max(1,Math.min(200,Number(limit)||80)));

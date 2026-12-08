@@ -194,18 +194,28 @@
     {
       "source": "work-thread.js",
       "release": "core/work-thread.js",
-      "sha256": "2438ad162f20e18883582a8d2855f6d43be90504b66802d3fdb4eeb75da70d31"
+      "sha256": "7fc81790d8ca8da441cd2076e534b12ac06d7f1e71f6c2a06082f36c5fd81b3b"
+    },
+    {
+      "source": "workstation-application.js",
+      "release": "core/workstation-application.js",
+      "sha256": "47895387de38e4ff140f860a70753941354be9ba83daf6e0a0b6a3dfbf773f03"
+    },
+    {
+      "source": "workstation-contract.js",
+      "release": "core/workstation-contract.js",
+      "sha256": "81dcfc50a98c37ad04da188f51a7cf01462f26ee47f8e2662449c94ece90b972"
     },
     {
       "source": "packages/portal-trunk/index.js",
       "release": "index.js",
       "transformation": "relative imports into exported core/",
-      "sha256": "54bbbdf3badcbe4f7a87266e0ea77537fa49162396bfa4a1b411bf6bdd565080"
+      "sha256": "b99038fd70d45ebf2438f3acaaf9c8d037695d326e5683e0a640a2288f34a1e8"
     },
     {
       "source": "packages/portal-trunk/app.js",
       "release": "app.js",
-      "sha256": "87cf7d9c1e3d16fe7cd9dff948699ecc443e4d12acbb6ed7eee3e7eb1699ef32"
+      "sha256": "59569f97cd5f0c3f7e8a358fe26aa9ca68d20b2ec9bfc5bd809cc03191a4b146"
     },
     {
       "source": "packages/portal-trunk/http.js",
@@ -215,12 +225,12 @@
     {
       "source": "packages/portal-trunk/mcp.js",
       "release": "mcp.js",
-      "sha256": "4ef6a3a22bba4a40069ffba80342257446db1749fc3fc0f077f1c819da005216"
+      "sha256": "9767066b0bbf8fed64ecc9509a94972ad7c476204dda166053fb67bb3075b9de"
     },
     {
       "source": "packages/portal-trunk/cli.js",
       "release": "cli.js",
-      "sha256": "2a06e97e659927a49e5d72457f1aa39f577c9ac25624bca1433008962caae278"
+      "sha256": "c00932d7a41ede7ff219ac53041d98aca6a74fb799e028d19f45e872ba45b2cf"
     },
     {
       "source": "packages/portal-trunk/build-jail.js",
@@ -230,32 +240,37 @@
     {
       "source": "packages/portal-trunk/demo.js",
       "release": "demo.js",
-      "sha256": "8ed29dab93c9b430e005ec9946718cfc78db3555427ba429a824c2545caef406"
+      "sha256": "ab9478779ef2e8d4486fe77b2502f4ccf461243c0598a0d20ea88a61c9763b39"
     },
     {
       "source": "packages/portal-trunk/test/release-regression.js",
       "release": "test/release-regression.js",
-      "sha256": "b698ee6f34e64948afcc7c0e03c039c7ce1eacb0cd1ae1c749b889cbeaef14fb"
+      "sha256": "114ce990ac406205fe350cb8e2861679fa1fb79fd23c71ba6aba43c3da268317"
     },
     {
       "source": "packages/portal-trunk/test/workstation-regression.js",
       "release": "test/workstation-regression.js",
-      "sha256": "d704dfad316b8f5d26c667d62b2ee510065cc505fd48f0033e37a42ad609c3d8"
+      "sha256": "484238013287f1e19bf0d70e43a23495a594f7cfb55cfc8701441b8409474ef4"
     },
     {
       "source": "packages/portal-trunk/README.md",
       "release": "README.md",
-      "sha256": "b8af2a71f989412027fc2750e6b1f64d9e0af4dc23c7681c8419db721574e12d"
+      "sha256": "2e130374e955e89335db29a54d48a19b6dfe3ac564cddafb4004c610c18109fe"
+    },
+    {
+      "source": "packages/portal-trunk/README.zh-CN.md",
+      "release": "README.zh-CN.md",
+      "sha256": "b8c5b9fd701f9cead53b79950b2150f51c69165070473765c737965c88d61a85"
     },
     {
       "source": "packages/portal-trunk/SKILL.md",
       "release": "SKILL.md",
-      "sha256": "7cc954bad48a8afbcd7c05419a10c7dd40216795982387bef242c835ca41e11a"
+      "sha256": "68b4359daedd21f8f648704088e6f4029d3402b532c674bcbe184637b482cc09"
     },
     {
       "source": "packages/portal-trunk/CAPABILITIES.json",
       "release": "CAPABILITIES.json",
-      "sha256": "fb8be928c3c24e20ad664a8e5f3b128712e68fc1dd56b2b3070ebfc9b9c96663"
+      "sha256": "8be9192a648cb49beae9021fc74f302258ba0adca0f59c58723f90276842b37a"
     },
     {
       "source": "packages/portal-trunk/LICENSE",
@@ -275,32 +290,37 @@
     {
       "source": "packages/portal-trunk/PROVENANCE.md",
       "release": "PROVENANCE.md",
-      "sha256": "cdea7a706c5dd80d8af6140afd56a2496d06f269f84d0af2455a41130141749e"
+      "sha256": "92654266c6d46ec2480a2004a6f1991a5c9a59ef8b856c80a25dadaf5ac9c4ff"
     },
     {
       "source": "packages/portal-trunk/package.json",
       "release": "package.json",
-      "sha256": "d37f124f2c0d3e318e1591c4392a1cb7e061ddc880d3f0155f86a4baa1e685cb"
+      "sha256": "f1fe9c1e816ae5940a436ec937d11cdddfea3f4ca70ca6869b0c36bb41cc7167"
     },
     {
       "source": "packages/portal-trunk/package-lock.json",
       "release": "package-lock.json",
-      "sha256": "a933f774490ab9c3bd39dae191611aedb29fa475bbe76e3a697e79f5365763e6"
+      "sha256": "a0bf43942219cdd9a30553e7a693a0a718b2a9a5e53ca05228c0a9d484086825"
     },
     {
       "source": "packages/portal-trunk/web/app.js",
       "release": "web/app.js",
-      "sha256": "3b5fee7620fecf930baad3245e14a70fd1b26074a50638177dd94c986d87f5f1"
+      "sha256": "53bc26e5c5e9d3a912432c547e5bd35e5c528374afe79af8a30652e5a20c968c"
     },
     {
       "source": "packages/portal-trunk/web/index.html",
       "release": "web/index.html",
-      "sha256": "7dea55bb9a6120c744f37e0f6324baa5216461c88c33aaa09d66358b5669b799"
+      "sha256": "63d4c3c20207e222d1b1253553c9b3c983aed2838187901c8473db8c332f3a15"
     },
     {
       "source": "packages/portal-trunk/web/style.css",
       "release": "web/style.css",
-      "sha256": "3600d83b8d58053a7c419caccfe2c2392bbbc2a2578f6ba183d185558267f012"
+      "sha256": "62a391f0921ffdb44ce7b1d807d844f3406c70c47eafc7d6ed174abd0daaec63"
+    },
+    {
+      "source": "packages/portal-trunk/web/workbench-demo.png",
+      "release": "web/workbench-demo.png",
+      "sha256": "da896399ae848cf2c61c592f24b305a20524e2aa29e32d2fc409a821252f63ca"
     }
   ]
 }
