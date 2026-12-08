@@ -48,7 +48,13 @@ async function run(){
     };
     const options={dataDir,workspaceSource:workspace,agentRunner};
     let app=createPortalTrunk(options);
-    const {tokens}=app.initialize();
+    const init=app.initialize(),tokens={...init.tokens};
+    const humanCall=(action,input)=>app.call(tokens.human,action,input);
+    for(const id of ['worker','reviewer']){
+      await humanCall('identity.act',{action:'create',params:{id,displayName:id==='worker'?'Worker':'Reviewer',aiRole:'colleague',roomId:'meeting',tier:'all'},requestId:'reg-create-'+id});
+      const issued=await humanCall('identity.act',{action:'key.issue',params:{id},requestId:'reg-key-'+id});
+      tokens[id]=issued.secretOnce.value;
+    }
     const call=(actor,action,input)=>app.call(tokens[actor],action,input);
     const work=(actor,method,...args)=>call(actor,'work.call',{method,args});
     try{
@@ -73,8 +79,8 @@ async function run(){
         e=>e&&e.code==='RESOURCE_COLLISION',
         'a directory claim entered without a trailing slash must still block nested claims'
       );
-      const dirFinished=(await work('worker','workFinish',dirJob.id,{log:'directory scope inspected',verification:'claim semantics asserted',cardsDone:[]})).item;
-      assert.equal(dirFinished.stage,'coding','file-touch support work may not bypass Final Review with cardsDone=[]');
+      const dirFinished=(await work('worker','workFinish',dirJob.id,{log:'directory scope inspected',verification:'claim semantics asserted',phaseTargets:[]})).item;
+      assert.equal(dirFinished.stage,'coding','file-touch support work may not bypass Final Review with phaseTargets=[]');
       const job=(await work('worker','workStart',{
         goal:'Exercise generic data directory',
         cards:[card.id],
@@ -172,10 +178,24 @@ async function run(){
       assert.equal(continued.status,'succeeded',JSON.stringify(continued.result));
       assert.deepEqual(continued.attempts.map(attempt=>attempt.status),['lost','succeeded']);
 
+      // Work-first controlled execution API: work.execute + work.run_wait + work.run_read + work.run_control
+      const privateExec=await call('worker','work.execute',{task:'printf private-ok > tmp/out.txt && cat tmp/out.txt',waitMs:5000});
+      assert.equal(privateExec.ok,true);
+      assert.equal(privateExec.run.scope.kind,'private');
+      assert.equal(privateExec.run.status,'succeeded');
+      await assert.rejects(()=>call('worker','work.run_control',{id:privateExec.run.id,op:'verify'}),e=>e&&e.code==='RUN_VERIFY_CHAT_SCOPE','private execution must never verify or merge into shared source');
+      const workExec=await call('worker','work.execute',{workRef:job.id,task:'printf work-first-ok',waitMs:5000});
+      assert.equal(workExec.ok,true);
+      assert.equal(workExec.run.scope.kind,'work');
+      assert.equal(workExec.run.scope.workRef,job.id);
+      assert.equal(workExec.run.status,'succeeded');
+      const workRead=await call('worker','work.run_read',{id:workExec.run.id});
+      assert.equal(workRead.run.id,workExec.run.id);
+
       await work('worker','workFinish',job.id,{
         log:'generic data source copied',
         verification:'real run read src/data fixture',
-        cardsDone:[card.id]
+        phaseTargets:[card.id]
       });
       await work('worker','reviewSubmit',job.id,{});
       await assert.rejects(

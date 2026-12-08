@@ -1,17 +1,31 @@
 # Source provenance and release boundary
 
-This release is generated from the host's canonical Identity/Permission, Work and Run implementation. source-manifest.json maps each released source to its canonical relative path and SHA-256. The generator traverses literal local dependencies from the package's explicit entry modules and rejects dependencies outside the source tree, symlinks and unexpected non-native Core dependencies.
+This release is generated from the host project's canonical **Identity / Permission + Work + controlled execution + work-message/search/workspace-tool** implementation. `source-manifest.json` maps every released canonical source file to its release path and SHA-256.
 
-The production host imports the same package entry for Identity composition, Work root/adapter and Run domain. It does not import the generated release directory. Core files are copied byte-for-byte on export; only the package index relative imports are rewritten for an independent directory layout. Fixes belong in canonical source, followed by a fresh one-way export.
+The generator traverses literal local dependencies from the package entry point, rejects source that escapes the canonical tree, rejects symlinks and unexpected non-native Core dependencies, scans the full distribution for private identity/path material, and runs a **capability-parity gate** before export.
 
 The release includes:
-- canonical root, journal/store, access rules and identity composition;
-- Work model, adapter, source/evidence/review machinery, graph and context dependencies;
-- Run domain, usage/evidence projections and the Linux Landlock launcher source;
-- original minimal CLI, stdio MCP and Web adapters.
+- canonical root, journal/store, access rules and Identity composition;
+- canonical Work model, adapter, source/evidence/review machinery, graph and context dependencies;
+- canonical work-message threads and Work search;
+- canonical controlled Run domain and Linux Landlock launcher;
+- the host project's generic workspace toolset (`read_file/write_file/edit_file/glob/grep/run_command`);
+- public application adapters for Web, CLI, HTTP and MCP;
+- the public Human Workstation surface, capability manifest and AI Skill.
 
-The release excludes production configuration and state, deployment helpers, credentials, host-only operations policy, persona/memory/conversation/life backends, private Web assets, and all vendor UI code. Public Work supplies its own realpath-contained source policy; a production host must explicitly inject any broader/different source policy and any AI-to-Human decision verification policy instead of inheriting permissive Core defaults. In particular, the production Polaris AGPL UI is not copied or linked by this release. No unknown-license donor file is present in the release manifest. The host may inject stricter source-read denial rules and explicit workspace state/history exclusion paths; the public Core does not guess private state from generic directory names such as data, audit or backups.
+The host tree remains canonical. The generated GitHub/npm release is not a second development branch. Core files are copied byte-for-byte; only the package entry's relative imports are rewritten so an exported directory can run independently.
 
-The core closure depends on Node.js built-ins and operating-system tools. Its C launcher uses Linux system headers; no kernel implementation source is bundled. MCP uses the separately installed MIT SDK and Zod packages. Dependency license texts and versions are recorded in THIRD_PARTY_NOTICES.md and package-lock.json.
+The release intentionally excludes:
+- production configuration/state and credentials;
+- private personas, memory backends, conversations and life data;
+- provider/subscription accounts and vendor-specific runtime secrets;
+- Brain Runtime bindings and House-only operating policy;
+- private production Web assets or unrelated donor UI.
 
-This manifest proves which files were exported and that their bytes match the inspected source. It is not a claim that a full software copyright history can be reconstructed from file hashes.
+Those exclusions remove private data and host-specific bindings, not generic Workstation capability.
+
+Public filesystem claims are realpath-contained by `PORTAL_TRUNK_WORKSPACE`. A production host may inject stricter policy, but the public package does not inherit hidden House paths or names.
+
+The core closure depends on Node.js built-ins and operating-system tools. The C launcher uses Linux system headers. MCP uses the MIT-licensed Model Context Protocol SDK and Zod; versions and notices are recorded in `THIRD_PARTY_NOTICES.md` and `package-lock.json`.
+
+The source manifest proves which canonical bytes were exported. The capability manifest/gate proves the release still exposes the required public Workstation domains. Neither replaces real runtime, MCP and browser validation.

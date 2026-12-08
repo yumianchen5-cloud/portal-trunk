@@ -4,7 +4,13 @@ const {createPortalTrunk}=require('./app');
 async function demo(){
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'portal-trunk-demo-'));
   let app=createPortalTrunk({dataDir:tmp});
-  const {tokens,workspace}=app.initialize(),file=path.join(workspace,'result.txt');
+  const init=app.initialize(),tokens={...init.tokens},workspace=init.workspace,file=path.join(workspace,'result.txt');
+  const humanCall=(action,input)=>app.call(tokens.human,action,input);
+  for(const id of ['worker','reviewer']){
+    await humanCall('identity.act',{action:'create',params:{id,displayName:id==='worker'?'Worker':'Reviewer',aiRole:'colleague',roomId:'meeting',tier:'all'},requestId:'demo-create-'+id});
+    const issued=await humanCall('identity.act',{action:'key.issue',params:{id},requestId:'demo-key-'+id});
+    tokens[id]=issued.secretOnce.value;
+  }
   fs.mkdirSync(path.join(workspace,'src','data'),{recursive:true});
   fs.writeFileSync(path.join(workspace,'src','data','fixture.txt'),'source-data\n');
   const call=(actor,action,input)=>app.call(tokens[actor],action,input);
@@ -35,7 +41,7 @@ async function demo(){
     assert.equal(fs.readFileSync(file,'utf8'),'before\n');
     await call('worker','run.merge',{id:run.id});
     assert.equal(fs.readFileSync(file,'utf8'),'Hello from PortalTrunk\n');
-    await work('worker','workFinish',job.id,{log:'The isolated task generated result.txt; verified, merged, rolled back and merged again.',verification:'The task exited 0; exact merged and rollback bytes were asserted by this demo.',cardsDone:[card.id]});
+    await work('worker','workFinish',job.id,{log:'The isolated task generated result.txt; verified, merged, rolled back and merged again.',verification:'The task exited 0; exact merged and rollback bytes were asserted by this demo.',phaseTargets:[card.id]});
     await work('worker','reviewSubmit',job.id,{});
     await assert.rejects(()=>work('reviewer','contextRead',job.id,{mode:'review_source',files:['/etc/hostname']}),e=>e.code==='REVIEW_SOURCE_DENIED');
     await work('reviewer','contextRead',card.id,{mode:'design'});
@@ -47,11 +53,11 @@ async function demo(){
     const evidence={logicReview:{system:{status:'pass',rationale:'Synthetic demo asserts Identity → Work → isolated Run → exact bytes → review'},code:{status:'pass',rationale:'Demo inspected the resulting source and verified its greeting'}},coverage:context.reviewContext.requirements.map(r=>({requirementRef:r.ref,status:'satisfied',rationale:'Demo fixture executed the specified greeting and checked current bytes',supportRefs:support.map(e=>e.ref)})),covered:['demo fixture only'],resolvedObligationIds:[],unresolved:[]};
     await assert.rejects(()=>work('worker','reviewVerdict',job.id,{verdict:'pass',note:'author cannot self-review',reviewEvidence:evidence}),e=>!!e.code);
     await work('reviewer','reviewVerdict',job.id,{verdict:'pass',note:'Synthetic demo assertions passed; this demonstrates the protocol, not an independent product review.',reviewEvidence:evidence});
-    assert.equal((await call('human','work.read',{id:card.id})).stage,'done');
+    assert.equal((await call('human','work.read',{id:card.id})).stage,'active');
     await app.close();
     app=createPortalTrunk({dataDir:tmp});
-    assert.equal((await app.call(tokens.worker,'work.read',{id:card.id})).stage,'done');
-    return {ok:true,checks:['canonical identity authentication','work claim conflict','work-bound run authorization','idempotent run','generic data source preserved','real isolated execution','byte-bound verification','merge and rollback','review source scope','source receipts','author self-review denied','reviewer protocol fixture','journal restart recovery'],note:'Synthetic credentials and temporary workspace only. No provider account or model is required.'};
+    assert.equal((await app.call(tokens.worker,'work.read',{id:card.id})).stage,'active');
+    return {ok:true,checks:['canonical identity authentication','work claim conflict','work-bound run authorization','idempotent run','generic data source preserved','real isolated execution','byte-bound verification','merge and rollback','review source scope','source receipts','author self-review denied','reviewer protocol fixture','phase pass keeps the long card','journal restart recovery'],note:'Synthetic credentials and temporary workspace only. No provider account or model is required.'};
   }finally{await app.close();fs.rmSync(tmp,{recursive:true,force:true});}
 }
 module.exports={demo};

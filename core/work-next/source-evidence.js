@@ -91,9 +91,12 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
     return directory&&req.startsWith(claim.endsWith(path.sep)?claim:claim+path.sep);
   }
   function reviewPathAllowed(node,requested){
-    const b=node&&node.body||{},round=Number(b.round||1),m=readManifest(node.id,round);
-    if((m&&m.claims||[]).some(claim=>claimAllows(claim,requested)))return true;
-    return carriedObligations(b).some(ob=>ob&&ob.path&&normPath(ob.path)===normPath(requested));
+    const b=node&&node.body||{},round=Number(b.round||1),m=readManifest(node.id,round),req=normPath(requested);
+    if((m&&m.claims||[]).some(claim=>claimAllows(claim,req)))return true;
+    if(m&&m.externalChanges&&Object.keys(m.externalChanges).some(p=>normPath(p)===req))return true;
+    if(m&&m.sealed&&m.sealed.scopeHashes&&Object.keys(m.sealed.scopeHashes).some(p=>normPath(p)===req))return true;
+    if((b.resourceRefs||[]).some(r=>r&&r.kind==='file'&&r.scope==='filesystem'&&r.id&&claimAllows(r.id,req)))return true;
+    return carriedObligations(b).some(ob=>ob&&ob.path&&normPath(ob.path)===req);
   }
 
   function readStoredReceipt(actor,workId,round,sourceKey){
@@ -176,7 +179,7 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
     m.claims=uniq(m.claims);writeManifest(m);return clone(m);
   }
 
-  function sealRound(workId,round){
+  function sealRound(workId,round,opts={}){
     const m=ensureManifest(workId,round),dir=roundDir(workId,round),finalDir=path.join(dir,'final');
     fs.rmSync(finalDir,{recursive:true,force:true});fs.mkdirSync(finalDir,{recursive:true});
     const paths=new Set(Object.keys(m.entries||{}));
@@ -217,7 +220,27 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
         finalSize:after?snap.size:null,finalStorage,sealedAt
       };
     }
-    m.version=Math.max(3,Number(m.version||0));m.sealed={version:1,at:sealedAt,entries};writeManifest(m);return clone(m.sealed);
+    const scopeHashes={};
+    for(const raw of uniq(opts&&Array.isArray(opts.scopePaths)?opts.scopePaths:[])){
+      if(String(raw).endsWith('/')||String(raw).endsWith(path.sep))continue;
+      const p=normPath(raw);if(entries[p])continue;
+      const snap=sourceSnapshot(p);if(snap.deniedReason)continue;
+      scopeHashes[p]={exists:!!snap.currentExists,hash:snap.currentHash||null,size:snap.size==null?null:Number(snap.size)};
+    }
+    m.externalChanges={};
+    m.version=Math.max(3,Number(m.version||0));m.sealed={version:2,at:sealedAt,entries,scopeHashes};writeManifest(m);return clone(m.sealed);
+  }
+  function recordExternalChanges(workId,round,files=[],meta={}){
+    const list=uniq(files).filter(p=>p&&!String(p).endsWith('/')&&!String(p).endsWith(path.sep)).map(normPath);
+    if(!list.length)return null;
+    const m=ensureManifest(workId,round);
+    if(!m.externalChanges||typeof m.externalChanges!=='object')m.externalChanges={};
+    const at=now();
+    for(const p of list){
+      const snap=sourceSnapshot(p);if(snap.deniedReason)continue;
+      m.externalChanges[p]={path:p,at,sourceRef:meta.sourceRef||null,reason:meta.reason||'external_write',hash:snap.currentHash||null,exists:!!snap.currentExists,size:snap.size==null?null:Number(snap.size)};
+    }
+    writeManifest(m);return clone(m.externalChanges);
   }
 
   function legacyClaims(body){
@@ -226,9 +249,20 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
     for(const r of body&&Array.isArray(body.resourceRefs)?body.resourceRefs:[])if(r&&r.kind==='file'&&r.scope==='filesystem'&&r.id)out.push(r.id);
     return uniq(out);
   }
+  const makeDrift=(p,ch,ex,h,sz,snap,sealedAt,extRef)=>({kind:'post_seal_source_drift',required:true,sourceKey:'drift-'+sha(Buffer.from(p)).slice(0,24),path:p,change:ch,baselineHash:h||null,finalHash:h||null,currentHash:snap.currentHash||null,currentExists:!!snap.currentExists,finalExists:!!ex,baselineFile:null,finalFile:null,baselineSize:sz??null,finalSize:sz??null,currentSize:snap.size==null?null:Number(snap.size),sealedAt:sealedAt||null,drifted:true,...(extRef?{externalSourceRef:extRef}:{}),locator:'item_read mode=review_source files=["'+p.replace(/"/g,'\\"')+'"]'});
   function roundSources(node){
     const b=node&&node.body||{},round=Number(b.round||1),m=readManifest(node.id,round);
     if(!m){
+      const postReviseUnclaimed=b.stage==='coding'&&round>1&&Array.isArray(b.rounds)&&b.rounds.length>0&&Object.keys(b.coding&&b.coding.fileClaims||{}).length===0;
+      if(postReviseUnclaimed){
+        const prevM=readManifest(node.id,round-1),sources=[],issues=[],seen=new Set();
+        if(prevM&&prevM.sealed){
+          const chk=(p,ex,h,sz)=>{if(seen.has(p))return;seen.add(p);const snap=sourceSnapshot(p);if(snap.deniedReason){issues.push({kind:'review_source_denied',path:p,note:snap.deniedReason});return;}if(Boolean(ex)===Boolean(snap.currentExists)&&(!ex||String(h||'')===String(snap.currentHash||'')))return;sources.push(makeDrift(p,!ex&&snap.currentExists?'added_since_last_round':ex&&!snap.currentExists?'deleted_since_last_round':'modified_since_last_round',ex,h,sz,snap,prevM.sealed.at));};
+          for(const row of Object.values(prevM.sealed.entries||{}))if(row&&row.path)chk(String(row.path),!!row.finalExists,row.finalHash||null,row.finalSize??null);
+          for(const [p,ref] of Object.entries(prevM.sealed.scopeHashes||{}))if(ref)chk(String(p),!!ref.exists,ref.hash||null,ref.size??null);
+        }
+        return {round,legacyFallback:false,manifest:null,sources,issues,warnings:[]};
+      }
       const sources=[],issues=[],seen=new Set();
       for(const claim of legacyClaims(b)){
         try{
@@ -254,7 +288,7 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
         const fp=String(row.path),snap=sourceSnapshot(fp);
         if(snap.deniedReason){issues.push({kind:'review_source_denied',path:fp,note:snap.deniedReason});continue;}
         const before=!!row.baselineExists,after=!!row.finalExists,change=!before&&after?'added':before&&!after?'deleted':'modified';
-        const drifted=after!==!!snap.currentExists||(after&&snap.currentExists&&String(row.finalHash||'')!==String(snap.currentHash||''));
+        const drifted=Boolean(m.externalChanges&&m.externalChanges[fp])||after!==!!snap.currentExists||(after&&snap.currentExists&&String(row.finalHash||'')!==String(snap.currentHash||''));
         sources.push({
           kind:'round_source_diff',required:true,sourceKey:sha(Buffer.from(fp)).slice(0,24),path:fp,change,
           baselineHash:row.baselineHash||null,finalHash:row.finalHash||null,currentHash:snap.currentHash||null,currentExists:!!snap.currentExists,finalExists:after,
@@ -266,6 +300,9 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
           locator:'item_read mode=review_source files=["'+fp.replace(/"/g,'\\"')+'"]'
         });
       }
+      const seen=new Set(sources.map(x=>x.path));
+      for(const [fp,ref] of Object.entries(m.sealed.scopeHashes||{})){if(!ref||seen.has(fp))continue;const snap=sourceSnapshot(fp);if(snap.deniedReason){issues.push({kind:'review_source_denied',path:fp,note:snap.deniedReason});seen.add(fp);continue;}if(Boolean(ref.exists)===Boolean(snap.currentExists)&&(!ref.exists||String(ref.hash||'')===String(snap.currentHash||'')))continue;seen.add(fp);sources.push(makeDrift(fp,!ref.exists&&snap.currentExists?'added_after_seal':ref.exists&&!snap.currentExists?'deleted_after_seal':'modified_after_seal',ref.exists,ref.hash,ref.size,snap,m.sealed.at));}
+      for(const [fp,ext] of Object.entries(m.externalChanges||{})){if(!ext||seen.has(fp))continue;const snap=sourceSnapshot(fp);seen.add(fp);if(snap.deniedReason){issues.push({kind:'review_source_denied',path:fp,note:snap.deniedReason});continue;}sources.push(makeDrift(fp,'external_change_after_seal',false,null,null,snap,m.sealed.at,ext.sourceRef));}
       return {round,legacyFallback:false,manifest:m,sources,issues,warnings:[]};
     }
     const paths=new Set(Object.keys(m.entries||{})),issues=[];
@@ -287,6 +324,7 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
         locator:'item_read mode=review_source files=["'+fp.replace(/"/g,'\\"')+'"]'
       });
     }
+    for(const [fp,ext] of Object.entries(m.externalChanges||{})){if(!ext||sources.some(x=>x.path===fp))continue;const snap=sourceSnapshot(fp);if(snap.deniedReason){issues.push({kind:'review_source_denied',path:fp,note:snap.deniedReason});continue;}sources.push(makeDrift(fp,'external_change',false,null,null,snap,null,ext.sourceRef));}
     return {round,legacyFallback:false,manifest:m,sources,issues,warnings:[]};
   }
 
@@ -373,10 +411,12 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
       const freshness=src.deniedReason?'absent':receiptState(actor,node,src);
       sources.push({...src,satisfied:freshness==='resolved',required:false,freshness});
     }
-    return {...base,sources,missing,ready:base.issues.length===0&&missing.length===0};
+    const driftedSources=sources.filter(x=>x&&x.drifted===true);
+    return {...base,sources,missing,driftedSources,ready:base.issues.length===0&&missing.length===0};
   }
-  function catalog(actor,node){
-    return status(actor,node).sources.map(src=>({
+  function catalog(actor,node,precomputedStatus=null){
+    const st=precomputedStatus||status(actor,node);
+    return (st.sources||[]).map(src=>({
       ref:'review-source:'+src.sourceKey,kind:'source',observationKind:'source',freshness:src.freshness||'absent',
       path:src.path,hash:src.currentHash||null,scope:[src.path],note:src.change||src.kind
     }));
@@ -401,6 +441,9 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
     let roundDiff='';
     if(roundMatches.length){
       const src=roundMatches[0],sealed=src.sealedAt!=null||src.finalHash!=null||src.finalExists===false;
+      if(src.kind==='post_seal_source_drift'){
+        roundDiff=['[post-seal source drift: file changed after round seal / via external write]','- sealed: exists='+String(!!src.finalExists)+' sha256='+String(src.finalHash||'none'),'+ current: exists='+String(!!src.currentExists)+' sha256='+String(src.currentHash||'none')].join('\n');
+      }else{
       const beforeStored=!!(src.baselineFile&&fs.existsSync(src.baselineFile));
       const afterStored=sealed
         ?!!(src.finalExists&&src.finalFile&&fs.existsSync(src.finalFile))
@@ -419,6 +462,7 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
         const d=spawnSync('diff',['-u','--label',src.path+' (before)','--label',src.path+(sealed?' (round final)':' (after)'),before,after],{encoding:'utf8',maxBuffer:16*1024*1024});
         if(d.error||![0,1].includes(d.status))fail('REVIEW_DIFF_FAILED','unable to build review diff: '+String(d.error&&d.error.message||d.stderr||d.status));
         roundDiff=String(d.stdout||'')||'(no content diff; re-read review context)';
+      }
       }
     }
     let currentFull='';
@@ -446,7 +490,7 @@ function createSourceEvidence({dataDir,now=()=>new Date().toISOString(),maxStore
     return s;
   }
 
-  return Object.freeze({root,captureBaseline,sealRound,roundSources,carriedSources,observedSources,status,catalog,readSource,assertReady});
+  return Object.freeze({root,captureBaseline,sealRound,recordExternalChanges,roundSources,carriedSources,observedSources,status,catalog,readSource,assertReady});
 }
 
 module.exports={createSourceEvidence};

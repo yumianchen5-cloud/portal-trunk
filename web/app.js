@@ -1,102 +1,281 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let token='',state=null,currentRun=null,currentReview=null,busy=false;
-const feedback=text=>{$('feedback').textContent=text||'';};
-const lines=text=>String(text||'').split('\n').map(x=>x.trim()).filter(Boolean);
-async function api(action,input={}){
-  const response=await fetch('/api/call',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify({action,input})});
-  const data=await response.json();if(!response.ok)throw new Error((data.error||'Failed')+': '+(data.message||''));return data.result;
-}
+let token='',state=null,locale=(navigator.language||'en').toLowerCase().startsWith('zh')?'zh-CN':'en',activeTab='work',boardFilter='active',busy=false;
+const T={
+  en:{workstation:'Workstation',disconnect:'Disconnect',hero:'A real workbench for human + AI work.',heroSub:'One canonical identity and permission tree, one Work model, controlled execution, messages, search, evidence and review — shared by Web, CLI, HTTP and MCP.',token:'Connection token',open:'Open workstation',tokenHint:'Tokens stay in this tab. Use the Human token to manage identities and permissions; issue one-time AI tokens from Settings.',tabWork:'Work',tabMessages:'Messages',tabCircles:'Circles',tabSearch:'Search',tabIdentity:'Identity & permissions',workEyebrow:'Canonical Work',workTitle:'Shared workbench',refresh:'Refresh',newCard:'New card',messagesEyebrow:'Work threads',messagesTitle:'Messages tied to real work',newMessage:'New thread',circlesEyebrow:'Areas',circlesTitle:'Circles and long-lived work areas',newCircle:'New circle',noCircles:'No circles yet.',searchEyebrow:'Current truth',searchTitle:'Search work, logs and messages',searchPlaceholder:'Search title, text, id...',searchBtn:'Search',identityEyebrow:'Canonical Identity',identityTitle:'Members, permissions and tokens',newIdentity:'Add AI',empty:'Nothing here yet.',draft:'Draft',active:'Active',review:'Review',history:'History',openItem:'Open',startWork:'Start work',fix:'Fix',run:'Run task',finish:'Finish work',submitReview:'Submit review',reviewWork:'Review',goal:'Goal',done:'Done when',keep:'Keep / boundaries',files:'Files / directories (one per line)',create:'Create',cancel:'Cancel',save:'Save',title:'Title',workGoal:'What will this work achieve?',log:'What changed and why?',verification:'What did you verify?',phaseTarget:'This Workset satisfies the current card phase',task:'Command / task',newThread:'New work thread',linkedWork:'Linked Card / Workset',recipients:'Recipients',message:'Message',send:'Send',reply:'Reply',searchEmpty:'Run a search to see results.',members:'Members',role:'Role',lifecycle:'Lifecycle',permission:'Workshop permission',issueToken:'Issue token',deactivate:'Deactivate',activate:'Activate',copy:'Copy',tokenOnce:'AI token — shown once',controllerOnly:'Only a Human controller can change identities and permissions.',addAi:'Add AI identity',displayName:'Display name',aiRole:'AI role',colleague:'Colleague',family:'Family',visitor:'Visitor',all:'All',none:'None',pass:'Pass',revise:'Revise',reviewNote:'Review note',structuredEvidence:'Structured review evidence',loading:'Loading…',pending:'Pending',handled:'Handled',noWork:'No cards in this state.',noMessages:'No work threads yet.',noIdentities:'No identities.',feedbackSaved:'Saved',feedbackSent:'Sent',feedbackCreated:'Created',feedbackCopied:'Copied',workRef:'Work reference',broken:'What is broken?',fixStarted:'Fix started',finishFix:'Finish fix',editCard:'Edit card',finishCard:'Finish card',reopenCard:'Reopen card',dropCard:'Drop card',deleteCard:'Delete card',editIdentity:'Edit identity',markHandled:'Mark handled',editMessage:'Edit',deleteMessage:'Delete',circleGoal:'Circle goal',addCard:'Add card',removeCard:'Remove',phaseDone:'Phase done',wholeDone:'Done',dropped:'Dropped'},
+  'zh-CN':{workstation:'工作台',disconnect:'断开',hero:'一套真的能让人和 AI 一起干活的工作台。',heroSub:'同一棵身份与权限树、同一套 Work、受控执行、工作留言、检索、证据和审核；Web、CLI、HTTP、MCP 共用同一事实。',token:'连接 Token',open:'打开工作台',tokenHint:'Token 只留在当前标签页。Human Token 用来管理身份和权限；AI Token 在身份页一次性签发。',tabWork:'工作',tabMessages:'工作留言',tabCircles:'圈',tabSearch:'检索',tabIdentity:'身份与权限',workEyebrow:'Canonical Work',workTitle:'共享工作台',refresh:'刷新',newCard:'新建卡',messagesEyebrow:'工作线程',messagesTitle:'和真实工作绑定的留言',newMessage:'写留言',circlesEyebrow:'领域',circlesTitle:'圈与长期工作领域',newCircle:'建一个圈',noCircles:'还没有圈。',searchEyebrow:'当前真相',searchTitle:'搜工作、日志和留言',searchPlaceholder:'搜标题、正文、ID…',searchBtn:'搜索',identityEyebrow:'Canonical Identity',identityTitle:'成员、权限与 Token',newIdentity:'添加 AI',empty:'这里还没有东西。',draft:'草稿',active:'进行中',review:'待审核',history:'历史',openItem:'打开',startWork:'开始施工',fix:'修复',run:'跑任务',finish:'结束施工',submitReview:'送审',reviewWork:'审核',goal:'要做成什么',done:'什么算完成',keep:'不能坏什么 / 边界',files:'文件 / 目录（每行一个）',create:'创建',cancel:'取消',save:'保存',title:'标题',workGoal:'这次施工要做成什么？',log:'改了什么，为什么？',verification:'真实验证了什么？',phaseTarget:'这次施工满足当前 Card Phase',task:'命令 / 任务',newThread:'新工作留言',linkedWork:'关联 Card / Workset',recipients:'收件人',message:'正文',send:'发送',reply:'回复',searchEmpty:'输入内容后搜索。',members:'成员',role:'角色',lifecycle:'状态',permission:'工作台权限',issueToken:'签发 Token',deactivate:'停用',activate:'启用',copy:'复制',tokenOnce:'AI Token（只显示这一次）',controllerOnly:'只有 Human controller 能修改身份和权限。',addAi:'添加 AI 身份',displayName:'显示名',aiRole:'AI 角色',colleague:'同事',family:'家人',visitor:'访客',all:'全部',none:'无',pass:'通过',revise:'退回',reviewNote:'审核说明',structuredEvidence:'结构化审核证据',loading:'读取中…',pending:'待处理',handled:'已处理',noWork:'这个状态下没有卡。',noMessages:'还没有工作留言。',noIdentities:'还没有身份。',feedbackSaved:'已保存',feedbackSent:'已发送',feedbackCreated:'已创建',feedbackCopied:'已复制',workRef:'工作引用',broken:'哪里坏了？',fixStarted:'已开始修复',finishFix:'结束修复',editCard:'编辑卡片',finishCard:'结束整卡',reopenCard:'重开原卡',dropCard:'放弃卡片',deleteCard:'永久删除',editIdentity:'编辑身份',markHandled:'标为已处理',editMessage:'编辑',deleteMessage:'删除',circleGoal:'圈的目标',addCard:'归入卡片',removeCard:'移出',phaseDone:'阶段结束',wholeDone:'已结束',dropped:'已放弃'}
+};
+const tr=k=>(T[locale]&&T[locale][k])||T.en[k]||k;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const lines=s=>String(s||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+const feedback=s=>{$('feedback').textContent=s||'';if(s)setTimeout(()=>{if($('feedback').textContent===s)$('feedback').textContent='';},3500);};
 const work=(method,...args)=>api('work.call',{method,args});
-function element(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
-function button(text,fn){const e=element('button',text);e.type='button';e.onclick=()=>act(fn);return e;}
-async function act(fn){if(busy)return;busy=true;try{feedback('');await fn();}catch(error){feedback(error.message);}finally{busy=false;}}
-async function refresh(){state=await api('state');$('actor').textContent=state.identities.find(x=>x.id===state.actor)?.displayName||state.actor;render();}
-function show(id){$(id).showModal();}
-function startCard(card){const form=$('workForm');form.elements.card.value=card.id;form.elements.goal.value=card.contract?.goal||card.title;show('workDialog');}
-function startRun(item){$('runForm').elements.work.value=item.id;show('runDialog');}
-function finishWork(item){$('finishForm').reset();$('finishForm').elements.work.value=item.id;show('finishDialog');}
-function render(){
-  $('summary').textContent=state.work.filter(x=>!['done','dropped'].includes(x.stage)).length+' active items';
-  $('workList').replaceChildren();
-  const items=[...state.work].sort((a,b)=>String(b.updatedAt||b.createdAt).localeCompare(String(a.updatedAt||a.createdAt)));
-  if(!items.length)$('workList').append(element('p','Start with a card: the result you want and how you will know it works.'));
-  for(const item of items){
-    const row=element('article',null,'workItem');row.append(element('span',(item.lane==='work'?'Work':'Card')+' / '+item.stage,'status'),element('h3',item.title));
-    const goal=item.job?.goal||item.contract?.goal;if(goal)row.append(element('p',goal));
-    const actions=element('div',null,'actions');
-    if(item.lane==='card'&&item.stage==='design')actions.append(button('Start work',()=>startCard(item)));
-    if(item.lane==='work'&&item.stage==='coding'){
-      if(item.job?.finishedAt||item.workset?.finishedAt)actions.append(button('Submit for review',async()=>{await work('reviewSubmit',item.id,{});await refresh();}));
-      else if((item.activeCoders||[]).includes(state.actor)){actions.append(button('Run task',()=>startRun(item)),button('Finish work',()=>finishWork(item)));}
-    }
-    if(item.stage==='review')actions.append(button('Read and review',()=>openReview(item)));
-    row.append(actions);$('workList').append(row);
-  }
-  $('identities').replaceChildren(...state.identities.map(i=>{const e=element('div',i.displayName,'person');e.append(element('small',i.kind+' / '+(i.aiRole||'control')+' / '+i.lifecycle));return e;}));
-  $('runs').replaceChildren(...state.runs.map(r=>{const b=button((r.label||r.task.slice(0,45))+' · '+r.status,()=>openRun(r.id));b.className='runLink';return b;}));
+async function api(action,input={}){
+  const r=await fetch('/api/call',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify({action,input})});
+  const x=await r.json();if(!r.ok)throw Object.assign(new Error((x.error?x.error+': ':'')+(x.message||'Failed')),{code:x.error});return x.result;
 }
-async function openRun(id){currentRun=id;show('taskDialog');await renderRun();}
-async function renderRun(){
-  if(!currentRun||!$('taskDialog').open)return;
-  const detail=await api('run.read',{id:currentRun});
-  const run=detail.run||detail;
-  const status={queued:'Queued',running:'Running',stopping:'Stopping',waiting:'Waiting for a decision',succeeded:'Succeeded',failed:'Failed',lost:'Connection lost',interrupted:'Interrupted',aborted:'Stopped'};
-  $('taskTitle').textContent=run.label||'Workspace task';
-  $('taskState').textContent=status[run.status]||run.status;
-  const lastMerge=(run.events||[]).filter(e=>e.kind==='merged'||e.kind==='rolledback').at(-1);
-  const merged=lastMerge?.kind==='merged',rolledback=lastMerge?.kind==='rolledback';
-  const output=(run.events||[]).filter(e=>['stdout','stderr'].includes(e.kind)).map(e=>e.text||'').join('');
-  const notes=[output||('Exit code: '+(run.exitCode??'pending')),run.verification?.ok?'Exact file bytes verified.':'',merged?'Changes merged into the source workspace.':'',rolledback?'Last merge rolled back.':'',run.stop?.error||run.result?.error||''].filter(Boolean);
-  $('taskOutput').textContent=notes.join('\n');
-  $('taskEvidence').textContent=JSON.stringify(detail,null,2);
-  const actions=$('taskActions');actions.replaceChildren();
-  const options=[];
-  if(run.status==='queued')options.push(['Start','run.start']);
-  if(['queued','running'].includes(run.status))options.push(['Stop','run.abort']);
-  if(run.status==='stopping'&&run.stop?.error)options.push(['Retry stop','run.abort']);
-  if(['failed','lost','interrupted','aborted'].includes(run.status))options.push(['Resume','run.resume']);
-  if(run.status==='waiting')options.push(['Continue','run.advance']);
-  if(run.status==='succeeded'){
-    if(!run.verification?.ok)options.push(['Verify','run.verify']);
-    if(run.verification?.ok&&!merged)options.push(['Merge','run.merge']);
-    if(merged)options.push(['Rollback','run.rollback']);
-  }
-  for(const [label,action]of options){
-    actions.append(button(label, async()=>{
-      try {
-        const result=await api(action,{id:run.id,note:'Requested in Web workshop'});
-        if(result?.ok===false)throw new Error(result.reason||result.code||result.error);
-        feedback(label+' recorded');
-      } finally {
-        if(currentRun===run.id)await renderRun();
-        await refresh();
-      }
-    }));
-  }
+async function act(fn){if(busy)return;busy=true;try{await fn();}catch(e){feedback(e.message||String(e));}finally{busy=false;}}
+function modal(title,body,eyebrow=''){ $('modalTitle').textContent=title;$('modalEyebrow').textContent=eyebrow;$('modalBody').innerHTML=body;$('modal').showModal();}
+function closeModal(){$('modal').close();}
+function i18n(){
+  document.documentElement.lang=locale==='zh-CN'?'zh-CN':'en';
+  document.querySelectorAll('[data-i18n]').forEach(el=>{el.textContent=tr(el.dataset.i18n);});
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(el=>{el.placeholder=tr(el.dataset.i18nPlaceholder);});
+  $('languageBtn').textContent=locale==='zh-CN'?'EN':'中文';
+  renderAll();
 }
-async function openReview(item){
-  currentReview=item.id;
-  let context=await work('contextRead',item.id,{mode:'review'});
-  $('reviewContext').textContent=JSON.stringify(context,null,2);$('reviewSource').textContent='';
-  $('reviewForm').elements.work.value=item.id;
-  const rc=context.reviewContext||context.item?.reviewContext||{};
-  $('reviewForm').elements.evidence.value=JSON.stringify({logicReview:{system:{status:'pass',rationale:''},code:{status:'pass',rationale:''}},coverage:(rc.requirements||[]).map(r=>({requirementRef:r.ref,status:'not_checked',rationale:'',supportRefs:[]})),covered:[],resolvedObligationIds:[],unresolved:[]},null,2);
-  $('sourceButtons').replaceChildren();
-  const sources=rc.requiredSources||[];
-  for(const source of sources)if(source.path)$('sourceButtons').append(button('Read '+source.path,async()=>{
-    const result=await work('contextRead',currentReview,{mode:'review_source',files:[source.path]});$('reviewSource').textContent=JSON.stringify(result,null,2);
-    context=await work('contextRead',currentReview,{mode:'review'});$('reviewContext').textContent=JSON.stringify(context,null,2);
+function roleName(r){return r==='family'?tr('family'):r==='visitor'?tr('visitor'):tr('colleague');}
+function stageName(s){return ({draft:tr('draft'),active:tr('active'),review:tr('review'),done:tr('wholeDone'),dropped:tr('dropped'),coding:locale==='zh-CN'?'施工中':'Coding',candidate:locale==='zh-CN'?'候选':'Candidate'})[s]||s||'—';}
+function linkedCards(item){return item?.job?.cards||item?.workset?.cards||item?.fix?.linkedCards||[];}
+function workItems(){return Array.isArray(state?.work)?state.work:[];}
+function cardItems(){return workItems().filter(x=>x&&x.lane==='card');}
+function execItems(){return workItems().filter(x=>x&&x.lane!=='card');}
+function activeFix(card){const refs=new Set((card?.activeFixes||[]).map(x=>x.ref));return execItems().find(x=>x.lane==='fix'&&(refs.has(x.id)||linkedCards(x).includes(card.id))&&x.stage==='coding')||null;}
+function effectiveState(card){
+  if(['done','dropped'].includes(card.stage))return'history';
+  if(card.stage==='draft')return'draft';
+  if(['review','candidate'].includes(card.stage)||['review','candidate'].includes(card.currentExecution?.stage))return'review';
+  return'active';
+}
+function currentExec(card){
+  const x=card&&card.currentExecution;if(!x||!x.ref)return null;
+  return {id:x.ref,ref:x.ref,title:x.title,stage:x.stage,stageName:x.stageName,goal:x.goal,activeCoders:x.coders||[],coders:x.coders||[],job:{finishedAt:x.finishedAt||null,submittedAt:x.submittedAt||null},workset:{finishedAt:x.finishedAt||null,submittedAt:x.submittedAt||null},updatedAt:x.updatedAt||null};
+}
+async function refresh(){
+  state=await api('state');
+  const me=state.identity?.identities?.find(x=>x.id===state.actor);
+  $('actor').textContent=me?.displayName||state.actor;
+  await refreshMessageBadge();
+  renderAll();
+}
+function renderAll(){if(!state)return;renderBoard();renderMessages();renderCircles();renderIdentities();}
+function renderBoard(){
+  const filters=['active','review','draft','history'];
+  const counts=Object.fromEntries(filters.map(f=>[f,cardItems().filter(c=>effectiveState(c)===f).length]));
+  $('boardFilters').innerHTML=filters.map(f=>'<button class="'+(boardFilter===f?'active':'')+'" data-filter="'+f+'">'+esc(tr(f))+' · '+counts[f]+'</button>').join('');
+  $('boardFilters').querySelectorAll('button').forEach(b=>b.onclick=()=>{boardFilter=b.dataset.filter;renderBoard();});
+  const cards=cardItems().filter(c=>effectiveState(c)===boardFilter).sort((a,b)=>String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||'')));
+  $('workList').innerHTML=cards.length?cards.map(c=>{
+    const ex=currentExec(c),fx=activeFix(c),st=effectiveState(c),goal=c.contract?.goal||c.design?.goal||'',sub=fx?((locale==='zh-CN'?'修复中':'Fixing')+' · '+(fx.title||fx.broken||'')):ex?(stageName(ex.stage)+' · '+(ex.title||'')):stageName(c.stage);
+    return '<article class="item clickable" data-card="'+esc(c.id)+'"><div class="itemTop"><span class="status '+(st==='review'?'review':st==='history'?'done':'')+'">'+esc(tr(st))+'</span><h3>'+esc(c.title||c.id)+'</h3><span class="meta">'+esc(sub)+'</span></div>'+(goal?'<p>'+esc(goal)+'</p>':'')+'</article>';
+  }).join(''):'<div class="empty">'+esc(tr('noWork'))+'</div>';
+  $('workList').querySelectorAll('[data-card]').forEach(el=>el.onclick=()=>act(()=>openCard(el.dataset.card)));
+}
+function renderCircles(){
+  const box=$('circleList');if(!box)return;const rows=Array.isArray(state.circles)?state.circles:[];
+  box.innerHTML=rows.length?rows.map(c=>'<article class="item clickable" data-circle="'+esc(c.id)+'"><div class="itemTop"><span class="status">◯</span><h3>'+esc(c.title||c.id)+'</h3><span class="meta">'+esc(String(c.memberCount||0))+' '+esc(tr('members'))+'</span></div>'+(c.goal?'<p>'+esc(c.goal)+'</p>':'')+'</article>').join(''):'<div class="empty">'+esc(tr('noCircles'))+'</div>';
+  box.querySelectorAll('[data-circle]').forEach(el=>el.onclick=()=>openCircle(el.dataset.circle));
+}
+function openCircle(id){
+  const c=(state.circles||[]).find(x=>x.id===id);if(!c)return;
+  const members=(c.members||[]).filter(m=>!m.deleted);
+  const body='<section class="dialogSection"><div class="kv"><b>'+esc(tr('circleGoal'))+'</b><span>'+esc(c.goal||'—')+'</span><b>'+esc(tr('members'))+'</b><span>'+esc(String(members.length))+'</span></div></section>'+
+    '<section class="dialogSection"><h3>'+esc(tr('members'))+'</h3>'+(members.length?members.map(m=>'<div class="itemTop circleMember"><span>'+esc(m.title||m.ref)+'</span><button class="mini" data-circle-remove="'+esc(m.ref)+'">'+esc(tr('removeCard'))+'</button></div>').join(''):'<div class="empty">'+esc(tr('empty'))+'</div>')+'</section>'+
+    '<div class="rowActions"><button class="primary" data-circle-act="add">'+esc(tr('addCard'))+'</button><button class="ghost" data-circle-act="edit">'+esc(tr('editCard'))+'</button>'+(state.identity?.canManage?'<button class="mini danger" data-circle-act="delete">'+esc(tr('deleteCard'))+'</button>':'')+'</div>';
+  modal(c.title,body,'Circle');
+  document.querySelectorAll('[data-circle-remove]').forEach(b=>b.onclick=()=>act(async()=>{await work('circleRemove',c.id,{member:b.dataset.circleRemove});closeModal();await refresh();feedback(tr('feedbackSaved'));}));
+  document.querySelectorAll('[data-circle-act]').forEach(b=>b.onclick=()=>{if(b.dataset.circleAct==='add')addCircleCardDialog(c);else if(b.dataset.circleAct==='edit')editCircleDialog(c);else deleteCircle(c);});
+}
+function newCircleDialog(){
+  modal(tr('newCircle'),'<form id="xform"><label>'+esc(tr('title'))+'<input name="title" required></label><label>'+esc(tr('circleGoal'))+'<textarea name="goal"></textarea></label><div class="rowActions"><button class="primary">'+esc(tr('create'))+'</button></div></form>');
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await work('circleCreate',{title:p.title,goal:p.goal});closeModal();await refresh();feedback(tr('feedbackCreated'));});};
+}
+function editCircleDialog(c){
+  modal(tr('editCard'),'<form id="xform"><label>'+esc(tr('title'))+'<input name="title" required value="'+esc(c.title)+'"></label><label>'+esc(tr('circleGoal'))+'<textarea name="goal">'+esc(c.goal||'')+'</textarea></label><div class="rowActions"><button class="primary">'+esc(tr('save'))+'</button></div></form>',c.title);
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await work('circleUpdate',c.id,{title:p.title,goal:p.goal,expectedVersion:c.version});closeModal();await refresh();feedback(tr('feedbackSaved'));});};
+}
+function addCircleCardDialog(c){
+  const existing=new Set((c.members||[]).filter(m=>!m.deleted).map(m=>m.ref)),cards=cardItems().filter(x=>!existing.has(x.id));
+  modal(tr('addCard'),'<form id="xform"><label>'+esc(tr('linkedWork'))+'<select name="card" required><option value=""></option>'+cards.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.title)+'</option>').join('')+'</select></label><div class="rowActions"><button class="primary">'+esc(tr('addCard'))+'</button></div></form>',c.title);
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await work('circleAdd',c.id,{member:p.card});closeModal();await refresh();feedback(tr('feedbackSaved'));});};
+}
+async function deleteCircle(c){await act(async()=>{await work('circleDelete',c.id,{});closeModal();await refresh();feedback(tr('feedbackSaved'));});}
+function renderMessages(){
+  const box=$('messageList');if(!box)return;
+  const threads=state._threads||[];
+  box.innerHTML=threads.length?threads.map(t=>{
+    const last=t.messages?.at(-1)||{},status=t.status==='handled'?tr('handled'):tr('pending');
+    return '<article class="item clickable" data-thread="'+esc(t.id)+'"><div class="itemTop"><span class="status '+(t.status==='handled'?'done':'review')+'">'+esc(status)+'</span><h3>'+esc(t.title||tr('newThread'))+'</h3><span class="meta">'+esc(t.canonicalWorkRef||'')+'</span></div><p>'+esc(last.text||'')+'</p></article>';
+  }).join(''):'<div class="empty">'+esc(tr('noMessages'))+'</div>';
+  box.querySelectorAll('[data-thread]').forEach(el=>el.onclick=()=>openThread(el.dataset.thread));
+}
+async function loadThreads(){if(!token)return;try{const x=await api('work.message',{op:'list',limit:100});state._threads=x.threads||[];}catch(_){state._threads=[];}renderMessages();}
+async function refreshMessageBadge(){
+  try{const x=await api('work.message',{op:'pending',limit:100}),n=(x.messages||[]).length;$('messageBadge').textContent=n?String(n):'';}catch(_){$('messageBadge').textContent='';}
+}
+function renderIdentities(){
+  const s=state.identity||{},rows=s.identities||[];$('identityNotice').textContent=s.canManage?'':tr('controllerOnly');
+  $('newIdentity').disabled=!s.canManage;
+  $('identityList').innerHTML=rows.length?rows.map(i=>{
+    const grant=(s.grants||[]).find(g=>g.subject===i.id&&g.roomId==='meeting'),tier=grant?.tier||'none';
+    return '<article class="item"><div class="itemTop"><span class="status '+(!i.active?'danger':'')+'">'+esc(i.kind==='human'?'Human':roleName(i.aiRole))+'</span><h3>'+esc(i.displayName)+'</h3><span class="meta">'+esc(i.id)+'</span></div><div class="kv"><b>'+esc(tr('lifecycle'))+'</b><span>'+esc(i.lifecycle||'active')+'</span><b>'+esc(tr('permission'))+'</b><span>'+esc(tier)+'</span></div>'+(s.canManage&&i.kind==='ai'?'<div class="rowActions"><button class="mini" data-editidentity="'+esc(i.id)+'">'+esc(tr('editIdentity'))+'</button><button class="mini" data-idtoken="'+esc(i.id)+'">'+esc(tr('issueToken'))+'</button><button class="mini" data-grant="'+esc(i.id)+'" data-tier="'+esc(tier==='all'?'none':'all')+'">'+esc(tier==='all'?tr('none'):tr('all'))+'</button><button class="mini '+(i.active?'danger':'')+'" data-life="'+esc(i.id)+'" data-state="'+(i.active?'inactive':'active')+'">'+esc(i.active?tr('deactivate'):tr('activate'))+'</button></div>':'')+'</article>';
+  }).join(''):'<div class="empty">'+esc(tr('noIdentities'))+'</div>';
+  $('identityList').querySelectorAll('[data-editidentity]').forEach(b=>b.onclick=()=>editIdentityDialog(b.dataset.editidentity));
+  $('identityList').querySelectorAll('[data-idtoken]').forEach(b=>b.onclick=()=>issueToken(b.dataset.idtoken));
+  $('identityList').querySelectorAll('[data-grant]').forEach(b=>b.onclick=()=>setGrant(b.dataset.grant,b.dataset.tier));
+  $('identityList').querySelectorAll('[data-life]').forEach(b=>b.onclick=()=>setLifecycle(b.dataset.life,b.dataset.state));
+}
+function cardContract(c){return c.contract||c.design||{};}
+async function openCard(id){
+  const c=cardItems().find(x=>x.id===id);if(!c)return;const ct=cardContract(c),es=effectiveState(c);
+  let ex=currentExec(c);if(ex&&ex.id){try{ex=await api('work.read',{id:ex.id});}catch(_){}}
+  let fx=activeFix(c);if(fx&&fx.id){try{fx=await api('work.read',{id:fx.id});}catch(_){}}
+  const actions=[];
+  if(!['done','dropped'].includes(c.stage))actions.push('<button class="ghost" data-act="edit">'+esc(tr('editCard'))+'</button>');
+  if(!['done','dropped'].includes(c.stage)&&!ex)actions.push('<button class="primary" data-act="start">'+esc(tr('startWork'))+'</button>');
+  if(!['done','dropped'].includes(c.stage)&&!fx)actions.push('<button class="ghost" data-act="fix">'+esc(tr('fix'))+'</button>');
+  if(ex&&ex.stage==='coding'){
+    if((ex.activeCoders||[]).includes(state.actor)){actions.push('<button class="primary" data-act="run">'+esc(tr('run'))+'</button>');if(!(ex.job?.finishedAt||ex.workset?.finishedAt))actions.push('<button class="ghost" data-act="finish">'+esc(tr('finish'))+'</button>');}
+    if(ex.job?.finishedAt||ex.workset?.finishedAt)actions.push('<button class="ghost" data-act="submit">'+esc(tr('submitReview'))+'</button>');
+  }
+  if(ex&&['review','candidate'].includes(ex.stage))actions.push('<button class="primary" data-act="review">'+esc(tr('reviewWork'))+'</button>');
+  if(fx&&(fx.activeCoders||[]).includes(state.actor)){actions.push('<button class="ghost" data-act="finishfix">'+esc(tr('finishFix'))+'</button>');}
+  if(c.stage==='done')actions.push('<button class="ghost" data-act="reopen">'+esc(tr('reopenCard'))+'</button>');
+  if(!['done','dropped'].includes(c.stage)&&!ex&&!fx)actions.push('<button class="ghost" data-act="cardfinish">'+esc(tr('finishCard'))+'</button>','<button class="ghost" data-act="drop">'+esc(tr('dropCard'))+'</button>');
+  if(state.identity?.canManage&&['done','dropped'].includes(c.stage)&&!ex&&!fx)actions.push('<button class="mini danger" data-act="delete">'+esc(tr('deleteCard'))+'</button>');
+  const fixBlock=fx?'<section class="dialogSection"><h3>'+esc(tr('fix'))+'</h3><div class="code">'+esc(JSON.stringify({id:fx.id,title:fx.title,broken:fx.broken||fx.fix?.broken,activeCoders:fx.activeCoders,fileLocks:fx.fileLocks},null,2))+'</div></section>':'';
+  const html='<section class="dialogSection"><div class="kv"><b>'+esc(tr('goal'))+'</b><span>'+esc(ct.goal||'—')+'</span><b>'+esc(tr('keep'))+'</b><span>'+esc((ct.keep||[]).join('\n')||'—')+'</span><b>'+esc(tr('done'))+'</b><span>'+esc((ct.done||[]).join('\n')||'—')+'</span><b>Status</b><span>'+esc(stageName(c.stage))+(ex?' · '+esc(stageName(ex.stage)):'')+'</span></div></section>'+(ex?'<section class="dialogSection"><h3>Execution / Workset</h3><div class="code">'+esc(JSON.stringify({id:ex.id,title:ex.title,stage:ex.stage,activeCoders:ex.activeCoders,fileLocks:ex.fileLocks,waitNote:ex.waitNote},null,2))+'</div></section>':'')+fixBlock+'<div class="rowActions">'+actions.join('')+'</div>';
+  modal(c.title,html,es===boardFilter?tr(es):stageName(c.stage));
+  $('modalBody').querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>cardAction(b.dataset.act,c,ex,fx));
+}
+function cardAction(action,c,ex,fx){
+  if(action==='edit')return editCardDialog(c);
+  if(action==='start')return startWorkDialog(c);
+  if(action==='fix')return fixDialog(c);
+  if(action==='run')return runDialog(c,ex);
+  if(action==='finish')return finishDialog(c,ex);
+  if(action==='submit')return act(async()=>{await work('reviewSubmit',ex.id,{expectedVersion:ex.version});closeModal();await refresh();});
+  if(action==='review')return reviewDialog(c,ex);
+  if(action==='finishfix')return finishFixDialog(c,fx);
+  if(action==='cardfinish')return cardTerminalDialog(c,'finish');
+  if(action==='reopen')return cardTerminalDialog(c,'reopen');
+  if(action==='drop')return cardTerminalDialog(c,'drop');
+  if(action==='delete')return deleteCard(c);
+}
+function editCardDialog(c){
+  const ct=cardContract(c);
+  modal(tr('editCard'),'<form id="xform"><label>'+esc(tr('title'))+'<input name="title" required value="'+esc(c.title)+'"></label><label>'+esc(tr('goal'))+'<textarea name="goal">'+esc(ct.goal||'')+'</textarea></label><label>'+esc(tr('keep'))+'<textarea name="keep">'+esc((ct.keep||[]).join('\n'))+'</textarea></label><label>'+esc(tr('done'))+'<textarea name="done">'+esc((ct.done||[]).join('\n'))+'</textarea></label><div class="rowActions"><button class="primary">'+esc(tr('save'))+'</button></div></form>',c.title);
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));let current=await api('work.read',{id:c.id});if(p.title!==current.title){const out=await work('update',c.id,{title:p.title,expectedVersion:current.version});current=out.item||await api('work.read',{id:c.id});}await work('designWrite',c.id,{goal:p.goal,keep:lines(p.keep),done:lines(p.done),expectedVersion:current.version});closeModal();await refresh();feedback(tr('feedbackSaved'));});};
+}
+function cardTerminalDialog(c,kind){
+  const label=kind==='finish'?tr('finishCard'):kind==='reopen'?tr('reopenCard'):tr('dropCard');
+  modal(label,'<form id="xform"><label>'+esc(locale==='zh-CN'?'原因':'Reason')+'<textarea name="reason" required></textarea></label><div class="rowActions"><button class="primary">'+esc(label)+'</button></div></form>',c.title);
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target)),fresh=await api('work.read',{id:c.id});if(kind==='finish')await work('cardFinish',c.id,{reason:p.reason,expectedVersion:fresh.version});else if(kind==='reopen')await work('cardReopen',c.id,{reason:p.reason,expectedVersion:fresh.version});else await work('drop',c.id,{note:p.reason,expectedVersion:fresh.version});closeModal();await refresh();feedback(tr('feedbackSaved'));});};
+}
+async function deleteCard(c){await act(async()=>{const fresh=await api('work.read',{id:c.id});await work('remove',c.id,{expectedVersion:fresh.version});closeModal();await refresh();feedback(tr('feedbackSaved'));});}
+
+function startWorkDialog(c){
+  modal(tr('startWork'),'<form id="xform"><label>'+esc(tr('workGoal'))+'<textarea name="goal" required>'+esc(cardContract(c).goal||c.title)+'</textarea></label><label>'+esc(tr('files'))+'<textarea name="files"></textarea></label><div class="rowActions"><button class="primary">'+esc(tr('startWork'))+'</button></div></form>',c.title);
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await work('workStart',{goal:p.goal,cards:[c.id],files:lines(p.files)});closeModal();await refresh();feedback(tr('feedbackCreated'));});};
+}
+function fixDialog(c){
+  modal(tr('fix'),'<form id="xform"><label>'+esc(tr('broken'))+'<textarea name="broken" required></textarea></label><label>'+esc(tr('files'))+'<textarea name="files"></textarea></label><div class="rowActions"><button class="primary">'+esc(tr('fix'))+'</button></div></form>',c.title);
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await work('fixStart',{broken:p.broken,files:lines(p.files),workRefs:[c.id],title:'Fix · '+c.title});closeModal();await refresh();feedback(tr('fixStarted'));});};
+}
+function finishFixDialog(c,fx){
+  modal(tr('finishFix'),'<form id="xform"><label>'+esc(tr('log'))+'<textarea name="log" required></textarea></label><label>'+esc(tr('verification'))+'<textarea name="verification" required></textarea></label><label>'+esc(locale==='zh-CN'?'备份 / 回滚点（可选）':'Backup / rollback note (optional)')+'<textarea name="backup"></textarea></label><div class="rowActions"><button class="primary">'+esc(tr('finishFix'))+'</button></div></form>',c.title);
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target)),fresh=await api('work.read',{id:fx.id});await work('fixFinish',fx.id,{log:p.log,failingTest:p.verification,backup:p.backup,workRefs:[c.id],expectedVersion:fresh.version});closeModal();await refresh();feedback(tr('feedbackSaved'));});};
+}
+function runDialog(c,ex){
+  modal(tr('run'),'<form id="xform"><label>'+esc(tr('task'))+'<textarea name="task" required></textarea></label><div class="rowActions"><button class="primary">'+esc(tr('run'))+'</button></div></form>',c.title);
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));const r=await api('work.execute',{workRef:ex.id,task:p.task,label:c.title,waitMs:1200,idempotencyKey:crypto.randomUUID()});closeModal();await refresh();openRun(r.id||r.run?.id);});};
+}
+async function openRun(id){
+  if(!id)return;const x=await api('work.run_read',{id}),r=x.run||x,detail=x.detail||x;
+  const actions=[];if(['queued'].includes(r.status))actions.push(['start','Start']);if(['failed','lost','interrupted','aborted'].includes(r.status))actions.push(['resume','Resume']);if(['queued','running','stopping'].includes(r.status))actions.push(['abort','Stop']);if(r.status==='waiting')actions.push(['advance','Continue']);if(r.status==='succeeded'&&!r.verification?.ok)actions.push(['verify','Verify']);if(r.status==='succeeded'&&r.verification?.ok)actions.push(['merge','Merge']);const last=(r.events||[]).filter(e=>['merged','rolledback'].includes(e.kind)).at(-1);if(last?.kind==='merged')actions.push(['rollback','Rollback']);
+  modal(r.label||'Run','<div class="kv"><b>Status</b><span>'+esc(r.status)+'</span><b>ID</b><span>'+esc(r.id)+'</span></div><div class="rowActions">'+actions.map(a=>'<button class="mini" data-runop="'+a[0]+'">'+esc(a[1])+'</button>').join('')+'</div><div class="dialogSection"><div class="code">'+esc(JSON.stringify(detail,null,2))+'</div></div>','Execution');
+  $('modalBody').querySelectorAll('[data-runop]').forEach(b=>b.onclick=()=>act(async()=>{await api('work.run_control',{id:r.id,op:b.dataset.runop});await refresh();await openRun(r.id);}));
+}
+function finishDialog(c,ex){
+  modal(tr('finish'),'<form id="xform"><label>'+esc(tr('log'))+'<textarea name="log" required></textarea></label><label>'+esc(tr('verification'))+'<textarea name="verification" required></textarea></label><label><input name="phase" type="checkbox" class="inlineCheck" checked>'+esc(tr('phaseTarget'))+'</label><div class="rowActions"><button class="primary">'+esc(tr('finish'))+'</button></div></form>',c.title);
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await work('workFinish',ex.id,{log:p.log,verification:p.verification,phaseTargets:p.phase?[c.id]:[],expectedVersion:ex.version});closeModal();await refresh();feedback(tr('feedbackSaved'));});};
+}
+async function reviewDialog(c,ex){
+  let ctx=await work('contextRead',ex.id,{mode:'review'});
+  let reviewVersion=Number(ctx?.item?.version||ctx?.version||ex.version);
+  const buildEvidence=()=>{
+    const rc=ctx.reviewContext||ctx.item?.reviewContext||{};
+    const support=(rc.evidenceCatalog||[]).filter(e=>e.freshness==='resolved'&&['source','worklog','runtime'].includes(e.observationKind)).map(e=>e.ref);
+    return {logicReview:{system:{status:'pass',rationale:''},code:{status:'pass',rationale:''}},coverage:(rc.requirements||[]).map(r=>({requirementRef:r.ref,status:'not_checked',rationale:'',supportRefs:support})),covered:[],resolvedObligationIds:[],unresolved:[]};
+  };
+  const rc=ctx.reviewContext||ctx.item?.reviewContext||{},sources=(rc.requiredSources||[]).filter(x=>x&&x.path);
+  const sourceButtons=sources.length?'<div class="dialogSection"><h3>Required source</h3><div id="reviewSourceActions" class="rowActions">'+sources.map((x,i)=>'<button type="button" class="mini" data-review-source="'+i+'">'+esc(x.path)+'</button>').join('')+'</div><div id="reviewSourceResult" class="code" hidden></div></div>':'';
+  modal(tr('reviewWork'),'<div id="reviewContextBox" class="code">'+esc(JSON.stringify(ctx,null,2))+'</div>'+sourceButtons+'<form id="xform"><label>Decision<select name="verdict"><option value="pass">'+esc(tr('pass'))+'</option><option value="revise">'+esc(tr('revise'))+'</option></select></label><label>'+esc(tr('reviewNote'))+'<textarea name="note" required></textarea></label><label>'+esc(tr('structuredEvidence'))+'<textarea name="evidence" required class="evidenceEditor">'+esc(JSON.stringify(buildEvidence(),null,2))+'</textarea></label><div class="rowActions"><button class="primary">'+esc(tr('reviewWork'))+'</button></div></form>',c.title);
+  const refreshReview=async()=>{
+    ctx=await work('contextRead',ex.id,{mode:'review'});
+    reviewVersion=Number(ctx?.item?.version||ctx?.version||reviewVersion);
+    const box=$('reviewContextBox');if(box)box.textContent=JSON.stringify(ctx,null,2);
+    const area=$('xform')?.elements?.evidence;if(area)area.value=JSON.stringify(buildEvidence(),null,2);
+  };
+  document.querySelectorAll('[data-review-source]').forEach(b=>b.onclick=()=>act(async()=>{
+    const source=sources[Number(b.dataset.reviewSource)];
+    const result=await work('contextRead',ex.id,{mode:'review_source',files:[source.path]});
+    const out=$('reviewSourceResult');if(out){out.hidden=false;out.textContent=JSON.stringify(result,null,2);}
+    await refreshReview();
   }));
-  show('reviewDialog');
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await work('reviewVerdict',ex.id,{kind:'all',verdict:p.verdict,note:p.note,reviewEvidence:JSON.parse(p.evidence),expectedVersion:reviewVersion});closeModal();await refresh();feedback(tr('feedbackSaved'));});};
 }
-$('loginForm').onsubmit=e=>{e.preventDefault();act(async()=>{token=$('token').value;await refresh();$('token').value='';$('login').hidden=true;$('workshop').hidden=false;$('disconnect').hidden=false;});};
-$('disconnect').onclick=()=>{token='';state=null;$('login').hidden=false;$('workshop').hidden=true;$('disconnect').hidden=true;$('actor').textContent='Workshop';feedback('');};
-$('newCard').onclick=()=>show('cardDialog');
-document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
-$('cardForm').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));const card=await work('create',{title:p.title});await work('contextRead',card.item.id,{mode:'design'});await work('designWrite',card.item.id,{goal:p.goal,keep:[],done:lines(p.done)});$('cardDialog').close();e.target.reset();await refresh();});};
-$('workForm').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await work('workStart',{goal:p.goal,cards:[p.card],files:lines(p.files)});$('workDialog').close();await refresh();});};
-$('runForm').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));const selected=state.work.find(x=>x.id===p.work);const run=await api('run.create',{workRef:p.work,task:p.task,label:selected?.title||'Workspace task',idempotencyKey:crypto.randomUUID()});await api('run.start',{id:run.id});$('runDialog').close();await refresh();await openRun(run.id);});};
-$('finishForm').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));const item=await api('work.read',{id:p.work});await work('workFinish',p.work,{log:p.log,verification:p.verification,cardsDone:p.complete?item.job?.cards||[]:[]});$('finishDialog').close();await refresh();});};
-$('reviewForm').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await work('reviewVerdict',p.work,{verdict:p.verdict,note:p.note,reviewEvidence:JSON.parse(p.evidence)});$('reviewDialog').close();await refresh();});};
-setInterval(()=>{if(token&&!busy)act(async()=>{await refresh();await renderRun();});},2000);
+async function openThread(id){
+  const x=await api('work.message',{op:'thread',id}),t=x.thread;if(!t)return;
+  const canManage=!!state.identity?.canManage;
+  const msgs=(t.messages||[]).map(m=>{const canTouch=!m.deleted&&(canManage||m.from===state.actor);return '<div class="threadMessage" data-message="'+esc(m.id)+'"><div class="meta">'+esc(m.from||'')+' · '+esc(m.at||'')+(m.handledBy?.length?' · '+esc(tr('handled')):'')+'</div><p>'+esc(m.deleted?'(deleted)':m.text||'')+'</p>'+(canTouch?'<div class="rowActions"><button class="mini" data-msg-edit="'+esc(m.id)+'">'+esc(tr('editMessage'))+'</button><button class="mini danger" data-msg-delete="'+esc(m.id)+'">'+esc(tr('deleteMessage'))+'</button></div>':'')+'</div>';}).join('');
+  const incoming=(t.messages||[]).find(m=>!m.deleted&&m.from!==state.actor&&([...(m.to||[]),...(m.mentions||[])].includes(state.actor)))||(t.messages||[]).find(m=>!m.deleted&&m.from!==state.actor);
+  const handled=incoming&&Array.isArray(incoming.handledBy)&&incoming.handledBy.includes(state.actor);
+  modal(t.title||tr('newThread'),'<div>'+msgs+'</div>'+(incoming&&!handled?'<div class="rowActions"><button class="ghost" id="markThreadHandled">'+esc(tr('markHandled'))+'</button></div>':'')+'<form id="replyForm"><label>'+esc(tr('reply'))+'<textarea name="text" required></textarea></label><div class="rowActions"><button class="primary">'+esc(tr('reply'))+'</button></div></form>',t.canonicalWorkRef||'');
+  $('replyForm').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target)),last=(t.messages||[]).filter(m=>!m.deleted).at(-1);await api('work.message',{op:'reply',id:last?.id||t.id,text:p.text,idempotencyKey:crypto.randomUUID()});closeModal();await loadThreads();await refreshMessageBadge();feedback(tr('feedbackSent'));});};
+  if($('markThreadHandled'))$('markThreadHandled').onclick=()=>act(async()=>{await api('work.message',{op:'markHandled',id:incoming.id,handled:true});closeModal();await loadThreads();await refreshMessageBadge();feedback(tr('feedbackSaved'));});
+  document.querySelectorAll('[data-msg-edit]').forEach(b=>b.onclick=()=>editMessageDialog(t,b.dataset.msgEdit));
+  document.querySelectorAll('[data-msg-delete]').forEach(b=>b.onclick=()=>deleteMessage(t,b.dataset.msgDelete));
+}
+function editMessageDialog(thread,id){
+  const m=(thread.messages||[]).find(x=>x.id===id);if(!m)return;
+  modal(tr('editMessage'),'<form id="xform"><label>'+esc(tr('message'))+'<textarea name="text" required>'+esc(m.text||'')+'</textarea></label><div class="rowActions"><button class="primary">'+esc(tr('save'))+'</button></div></form>',thread.title||'');
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await api('work.message',{op:'update',id:m.id,text:p.text,expectedVersion:m.version,reason:'edited in Web workstation'});closeModal();await loadThreads();feedback(tr('feedbackSaved'));});};
+}
+async function deleteMessage(thread,id){
+  const m=(thread.messages||[]).find(x=>x.id===id);if(!m)return;
+  await act(async()=>{await api('work.message',{op:'remove',id:m.id,expectedVersion:m.version,reason:'deleted in Web workstation'});closeModal();await loadThreads();await refreshMessageBadge();feedback(tr('feedbackSaved'));});
+}
+
+function newMessageDialog(){
+  const ids=(state.identity?.identities||[]).filter(i=>i.kind==='ai'&&i.active);
+  const cards=cardItems().filter(c=>!['done','dropped'].includes(c.stage));
+  modal(tr('newThread'),'<form id="xform"><label>'+esc(tr('linkedWork'))+'<select name="workRef" required><option value=""></option>'+cards.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.title)+'</option>').join('')+'</select></label><label>'+esc(tr('recipients'))+'<select name="to" required><option value=""></option>'+ids.map(i=>'<option value="'+esc(i.id)+'">'+esc(i.displayName)+'</option>').join('')+'</select></label><label>'+esc(tr('title'))+'<input name="title"></label><label>'+esc(tr('message'))+'<textarea name="text" required></textarea></label><div class="rowActions"><button class="primary">'+esc(tr('send'))+'</button></div></form>');
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await api('work.message',{op:'send',workRef:p.workRef,to:[p.to],text:p.text,title:p.title,kind:'collaboration',idempotencyKey:crypto.randomUUID()});closeModal();await loadThreads();await refreshMessageBadge();feedback(tr('feedbackSent'));});};
+}
+async function runSearch(){
+  const rows=await api('work.search',{query:$('searchQuery').value,search_kind:$('searchKind').value,limit:80});
+  $('searchResults').innerHTML=rows.length?rows.map(r=>'<article class="item"><div class="itemTop"><span class="status">'+esc(r.kind)+'</span><h3>'+esc(r.title||r.sourceId)+'</h3><span class="meta">'+esc(r.at||'')+'</span></div><p>'+esc(r.displayBody||r.snippet||r.body||'')+'</p></article>').join(''):'<div class="empty">'+esc(tr('empty'))+'</div>';
+}
+function newCardDialog(){
+  modal(tr('newCard'),'<form id="xform"><label>'+esc(tr('title'))+'<input name="title" required></label><label>'+esc(tr('goal'))+'<textarea name="goal"></textarea></label><label>'+esc(tr('keep'))+'<textarea name="keep"></textarea></label><label>'+esc(tr('done'))+'<textarea name="done"></textarea></label><div class="rowActions"><button class="primary">'+esc(tr('create'))+'</button></div></form>');
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target)),r=await work('create',{title:p.title}),id=r.item?.id||r.id;if(p.goal||p.keep||p.done)await work('designWrite',id,{goal:p.goal,keep:lines(p.keep),done:lines(p.done)});closeModal();await refresh();feedback(tr('feedbackCreated'));});};
+}
+function newIdentityDialog(){
+  modal(tr('addAi'),'<form id="xform"><label>'+esc(tr('displayName'))+'<input name="displayName" required></label><label>'+esc(tr('aiRole'))+'<select name="aiRole"><option value="colleague">'+esc(tr('colleague'))+'</option><option value="family">'+esc(tr('family'))+'</option><option value="visitor">'+esc(tr('visitor'))+'</option></select></label><div class="rowActions"><button class="primary">'+esc(tr('create'))+'</button></div></form>');
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));await api('identity.act',{action:'create',params:p,requestId:crypto.randomUUID()});closeModal();await refresh();feedback(tr('feedbackCreated'));});};
+}
+function editIdentityDialog(id){
+  const i=(state.identity?.identities||[]).find(x=>x.id===id);if(!i)return;
+  modal(tr('editIdentity'),'<form id="xform"><label>'+esc(tr('displayName'))+'<input name="displayName" required value="'+esc(i.displayName)+'"></label><label>'+esc(tr('aiRole'))+'<select name="aiRole"><option value="colleague">'+esc(tr('colleague'))+'</option><option value="family">'+esc(tr('family'))+'</option><option value="visitor">'+esc(tr('visitor'))+'</option></select></label><div class="rowActions"><button class="primary">'+esc(tr('save'))+'</button></div></form>',i.id);
+  $('xform').elements.aiRole.value=i.aiRole||'colleague';
+  $('xform').onsubmit=e=>{e.preventDefault();act(async()=>{const p=Object.fromEntries(new FormData(e.target));if(p.displayName!==i.displayName)await api('identity.act',{action:'display',params:{id,displayName:p.displayName},requestId:crypto.randomUUID()});if(p.aiRole!==(i.aiRole||'colleague'))await api('identity.act',{action:'role',params:{id,aiRole:p.aiRole},requestId:crypto.randomUUID()});closeModal();await refresh();feedback(tr('feedbackSaved'));});};
+}
+async function issueToken(id){await act(async()=>{const x=await api('identity.act',{action:'key.issue',params:{id},requestId:crypto.randomUUID()}),v=x.secretOnce?.value;if(!v){feedback('No new token');return;}modal(tr('tokenOnce'),'<div class="tokenBox"><code id="onceToken">'+esc(v)+'</code><button class="mini" id="copyToken">'+esc(tr('copy'))+'</button></div>');$('copyToken').onclick=async()=>{await navigator.clipboard.writeText(v);feedback(tr('feedbackCopied'));};});}
+async function setGrant(id,tier){await act(async()=>{await api('identity.act',{action:'grant',params:{id,roomId:'meeting',tier},requestId:crypto.randomUUID()});await refresh();});}
+async function setLifecycle(id,lifecycle){await act(async()=>{await api('identity.act',{action:'lifecycle',params:{id,lifecycle},requestId:crypto.randomUUID()});await refresh();});}
+function switchTab(tab){activeTab=tab;document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));document.querySelectorAll('.tabPanel').forEach(p=>p.hidden=p.dataset.panel!==tab);if(tab==='messages')loadThreads();}
+
+$('loginForm').onsubmit=e=>{e.preventDefault();act(async()=>{token=$('token').value;await refresh();$('token').value='';$('login').hidden=true;$('app').hidden=false;$('disconnect').hidden=false;switchTab('work');});};
+$('disconnect').onclick=()=>{token='';state=null;$('login').hidden=false;$('app').hidden=true;$('disconnect').hidden=true;$('actor').textContent='Offline';};
+$('languageBtn').onclick=()=>{locale=locale==='zh-CN'?'en':'zh-CN';i18n();};
+$('modalClose').onclick=closeModal;
+$('modal').addEventListener('click',e=>{if(e.target===$('modal'))closeModal();});
+$('refreshBtn').onclick=()=>act(refresh);
+$('newCard').onclick=newCardDialog;
+$('newMessage').onclick=newMessageDialog;
+$('newCircle').onclick=newCircleDialog;
+$('newIdentity').onclick=newIdentityDialog;
+$('searchForm').onsubmit=e=>{e.preventDefault();act(runSearch);};
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
+i18n();

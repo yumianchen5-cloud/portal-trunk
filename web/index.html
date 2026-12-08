@@ -1,17 +1,58 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PortalTrunk · Workshop</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
-<body><header><a class="brand" href="/">PortalTrunk<span class="branch" aria-hidden="true">⌘</span></a><span id="actor">Workshop</span><button id="disconnect" hidden>Disconnect</button></header>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>PortalTrunk Workstation</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/" aria-label="PortalTrunk home"><span class="brandMark">PT</span><span><strong>PortalTrunk</strong><small data-i18n="workstation">Workstation</small></span></a>
+  <div class="topActions"><button id="languageBtn" class="ghost">中文</button><span id="actor" class="actor">Offline</span><button id="disconnect" class="ghost" hidden data-i18n="disconnect">Disconnect</button></div>
+</header>
 <main>
-<section id="login"><h1>A place for work<br>that can be picked up.</h1><p>One identity, a shared plan, and a record of what actually ran.</p><form id="loginForm"><label>Connection token<input id="token" type="password" required autocomplete="off" placeholder="Token from portal-trunk init"></label><button>Open workshop</button></form><p class="hint">Use Worker to build, Reviewer to review, or Human to manage identities. Tokens stay in this tab.</p></section>
-<section id="workshop" hidden>
-<div class="heading"><div><h1>Workshop</h1><p id="summary">Loading work…</p></div><button id="newCard">New card</button></div>
-<div class="workspace"><section aria-labelledby="workTitle"><h2 id="workTitle">Shared work</h2><div id="workList"></div></section><aside><h2>Identities</h2><div id="identities"></div><h2>Recent runs</h2><div id="runs"></div></aside></div>
-</section><p id="feedback" role="status" aria-live="polite"></p>
+  <section id="login" class="loginShell">
+    <div class="eyebrow">MCP · Human + AI</div>
+    <h1 data-i18n="hero">A real workbench for human + AI work.</h1>
+    <p data-i18n="heroSub">One canonical identity and permission tree, one Work model, controlled execution, messages, search, evidence and review — shared by Web, CLI, HTTP and MCP.</p>
+    <form id="loginForm" class="loginForm"><label><span data-i18n="token">Connection token</span><input id="token" type="password" required autocomplete="off" placeholder="portal-trunk init → Human token"></label><button class="primary" data-i18n="open">Open workstation</button></form>
+    <p class="hint" data-i18n="tokenHint">Tokens stay in this tab. Use the Human token to manage identities and permissions; issue one-time AI tokens from Settings.</p>
+  </section>
+
+  <section id="app" hidden>
+    <nav class="tabs" aria-label="PortalTrunk sections">
+      <button class="tab active" data-tab="work" data-i18n="tabWork">Work</button>
+      <button class="tab" data-tab="messages"><span data-i18n="tabMessages">Messages</span><span id="messageBadge" class="count"></span></button>
+      <button class="tab" data-tab="circles" data-i18n="tabCircles">Circles</button>
+      <button class="tab" data-tab="search" data-i18n="tabSearch">Search</button>
+      <button class="tab" data-tab="identity" data-i18n="tabIdentity">Identity & permissions</button>
+    </nav>
+
+    <section class="panel tabPanel" data-panel="work">
+      <div class="panelHead"><div><div class="eyebrow" data-i18n="workEyebrow">Canonical Work</div><h2 data-i18n="workTitle">Shared workbench</h2></div><div class="headActions"><button id="refreshBtn" class="ghost" data-i18n="refresh">Refresh</button><button id="newCard" class="primary" data-i18n="newCard">New card</button></div></div>
+      <div id="boardFilters" class="segmented"></div>
+      <div id="workList" class="list"></div>
+    </section>
+
+    <section class="panel tabPanel" data-panel="messages" hidden>
+      <div class="panelHead"><div><div class="eyebrow" data-i18n="messagesEyebrow">Work threads</div><h2 data-i18n="messagesTitle">Messages tied to real work</h2></div><button id="newMessage" class="primary" data-i18n="newMessage">New thread</button></div>
+      <div id="messageList" class="list"></div>
+    </section>
+
+    <section class="panel tabPanel" data-panel="circles" hidden>
+      <div class="panelHead"><div><div class="eyebrow" data-i18n="circlesEyebrow">Areas</div><h2 data-i18n="circlesTitle">Circles and long-lived work areas</h2></div><button id="newCircle" class="primary" data-i18n="newCircle">New circle</button></div>
+      <div id="circleList" class="list"></div>
+    </section>
+
+    <section class="panel tabPanel" data-panel="search" hidden>
+      <div class="panelHead"><div><div class="eyebrow" data-i18n="searchEyebrow">Current truth</div><h2 data-i18n="searchTitle">Search work, logs and messages</h2></div></div>
+      <form id="searchForm" class="searchBar"><input id="searchQuery" data-i18n-placeholder="searchPlaceholder" placeholder="Search title, text, id..."><select id="searchKind"><option value="all">All</option><option value="design">Design</option><option value="plan">Work</option><option value="review">Review</option><option value="work_log">Logs</option><option value="work_message">Messages</option><option value="execution">Execution</option><option value="fix">Fix</option></select><button class="primary" data-i18n="searchBtn">Search</button></form>
+      <div id="searchResults" class="list"></div>
+    </section>
+
+    <section class="panel tabPanel" data-panel="identity" hidden>
+      <div class="panelHead"><div><div class="eyebrow" data-i18n="identityEyebrow">Canonical Identity</div><h2 data-i18n="identityTitle">Members, permissions and tokens</h2></div><button id="newIdentity" class="primary" data-i18n="newIdentity">Add AI</button></div>
+      <div id="identityNotice" class="notice"></div>
+      <div id="identityList" class="list"></div>
+    </section>
+  </section>
+  <p id="feedback" role="status" aria-live="polite"></p>
 </main>
-<dialog id="cardDialog"><form id="cardForm"><div class="dialogHead"><h2>New card</h2><button type="button" data-close>Close</button></div><label>Title<input name="title" required></label><label>Goal<textarea name="goal" required rows="3"></textarea></label><label>Done when<textarea name="done" required rows="3" placeholder="One result per line"></textarea></label><button>Create card</button></form></dialog>
-<dialog id="workDialog"><form id="workForm"><div class="dialogHead"><h2>Start work</h2><button type="button" data-close>Close</button></div><input name="card" type="hidden"><label>What will this work achieve?<textarea name="goal" required></textarea></label><label>Files to claim<textarea name="files" placeholder="Absolute paths, one per line"></textarea></label><button>Start work</button></form></dialog>
-<dialog id="taskDialog"><div class="dialogHead"><div><p class="hint">Task</p><h2 id="taskTitle">Execution</h2></div><button type="button" data-close>Close</button></div><div id="taskState"></div><div id="taskActions" class="actions"></div><pre id="taskOutput"></pre><details><summary>Evidence and attempts</summary><pre id="taskEvidence"></pre></details></dialog>
-<dialog id="runDialog"><form id="runForm"><div class="dialogHead"><h2>Run in workspace</h2><button type="button" data-close>Close</button></div><input name="work" type="hidden"><label>Shell task<textarea name="task" rows="6" required placeholder="Run your build or tests here"></textarea></label><p class="hint">The task writes to its own workspace. Verify and merge when it succeeds. The process can read files available to this service account.</p><button>Create and run</button></form></dialog>
-<dialog id="finishDialog"><form id="finishForm"><div class="dialogHead"><h2>Finish work</h2><button type="button" data-close>Close</button></div><input name="work" type="hidden"><label>What changed and why?<textarea name="log" required rows="4"></textarea></label><label>What did you verify?<textarea name="verification" required rows="4"></textarea></label><label class="check"><input name="complete" type="checkbox">The whole card is complete and ready for review</label><button>Finish and release claims</button></form></dialog>
-<dialog id="reviewDialog"><div class="dialogHead"><h2>Review work</h2><button type="button" data-close>Close</button></div><p>Read the goal, changes and evidence. Source reads create receipts; your assessment remains your own.</p><pre id="reviewContext"></pre><div id="sourceButtons" class="actions"></div><pre id="reviewSource"></pre><form id="reviewForm"><input name="work" type="hidden"><label>Decision<select name="verdict"><option value="pass">Pass</option><option value="revise">Revise</option></select></label><label>Review note<textarea name="note" required></textarea></label><label>Structured evidence<textarea name="evidence" required rows="12" spellcheck="false"></textarea></label><button>Submit review</button></form></dialog>
+
+<dialog id="modal"><div class="dialogHead"><div><div id="modalEyebrow" class="eyebrow"></div><h2 id="modalTitle"></h2></div><button id="modalClose" class="iconBtn" aria-label="Close">×</button></div><div id="modalBody"></div></dialog>
 </body></html>

@@ -5,7 +5,7 @@ const {
   createContextReadReceipt,
   assertContextReadReceipt
 }=require('../core-next/context');
-const {WORK_SCHEMA,normalizeWorkBody}=require('./model');
+const {WORK_SCHEMA,normalizeWorkBody,currentPhaseDesign}=require('./model');
 
 const PURPOSE_BY_ACTION=Object.freeze({
   // Explicit read receipts are a Final Review evidence rule, not a construction ritual.
@@ -33,7 +33,8 @@ function authorityOf(node){
     const origin=latestOwnerDecision(b,['create_draft','create_plan','to_plan']);
     if(origin&&origin.ownerSaid)out.push({kind:'legacy_owner_quote',ref:workRef(node)+':owner:'+String(origin.at||'unknown'),text:origin.ownerSaid});
   }
-  if(b.design)out.push({kind:'current_design',ref:workRef(node)+':design:v'+Number(b.design.version||0)});
+  const curD=currentPhaseDesign(b);
+  if(curD)out.push({kind:'current_design',ref:workRef(node)+':design:v'+Number(curD.version||0)});
   if(b.workset)out.push({kind:'current_workset',ref:workRef(node)+':workset:round:'+Number(b.round||0)});
   const core=b.core&&(b.core.draft||b.core.confirmed);
   if(core)out.push({kind:b.core.draft?'current_core_draft':'current_core_confirmed',ref:workRef(node)+':core:v'+Number(core.version||0)});
@@ -63,13 +64,13 @@ function obligationsFor(relatedSources,satisfiedRefs){
 function summaryProjection(node){
   const b=normalizeWorkBody(node.body),core=b.core&&(b.core.draft||b.core.confirmed);
   return {
-    id:node.id,title:node.title,stage:b.stage,round:b.round,
+    id:node.id,title:node.title,stage:b.stage,round:b.round,phase:clone(b.phase||null),
     now:{
       activeCoders:clone(b.coding.activeCoders),
       fileClaims:Object.keys(b.coding.fileClaims||{}),
       waitNote:b.waitNote
     },
-    design:clone(b.design),
+    design:clone(currentPhaseDesign(b)),
     workset:clone(b.workset),
     currentCore:core?clone(core):null
   };
@@ -80,50 +81,32 @@ function projectionFor(node,purpose){
   if(purpose==='summary')return summaryProjection(node);
   if(purpose==='design')return {
     ...summaryProjection(node),
-    design:clone(b.design),
-    core:clone(b.core),
-    ownerDecisions:clone(b.ownerDecisions)
+    design:clone(currentPhaseDesign(b)),
+    core:clone(b.core)
   };
   if(purpose==='coding')return {
     ...summaryProjection(node),
-    design:clone(b.design),core:clone(b.core),
+    design:clone(currentPhaseDesign(b)),core:clone(b.core),
     coding:clone(b.coding),resourceRefs:clone(b.resourceRefs)
   };
   if(purpose==='review')return {
     ...summaryProjection(node),
-    design:clone(b.design),core:clone(b.core),
+    design:clone(currentPhaseDesign(b)),core:clone(b.core),
     coding:{roundCoders:clone(b.coding.roundCoders),parts:clone(b.coding.parts)},
     responsibility:clone(b.responsibility),
     resourceRefs:clone(b.resourceRefs),candidate:clone(b.candidate),review:clone(b.review)
   };
   if(purpose==='handoff')return {
     ...summaryProjection(node),
-    design:clone(b.design),core:clone(b.core),
+    design:clone(currentPhaseDesign(b)),core:clone(b.core),
     coding:clone(b.coding),responsibility:clone(b.responsibility),resourceRefs:clone(b.resourceRefs),
-    waitNote:b.waitNote,ownerDecisions:clone(b.ownerDecisions)
+    waitNote:b.waitNote
   };
-  if(purpose==='history')return {
-    id:node.id,title:node.title,
-    ownerDecisions:clone(b.ownerDecisions),patches:clone(b.patches),rounds:clone(b.rounds),
-    skips:clone(b.skips),coreHistory:clone(b.core&&b.core.history||[]),migration:clone(b.migration)
-  };
-  if(purpose==='full')return {id:node.id,title:node.title,body:clone(b)};
+  if(purpose==='history')return {id:node.id,title:node.title,phaseReceipts:clone(b.phaseReceipts||[])};
+  if(purpose==='full')return {id:node.id,title:node.title,current:summaryProjection(node),design:clone(currentPhaseDesign(b)),core:clone(b.core),coding:clone(b.coding),responsibility:clone(b.responsibility),resourceRefs:clone(b.resourceRefs),candidate:clone(b.candidate),review:clone(b.review)};
   fail('BAD_CONTEXT_PURPOSE','unknown Work context purpose: '+purpose);
 }
-function omittedFor(node,purpose){
-  const b=node.body,out=[];
-  const add=(kind,count,locator)=>{if(count>0)out.push({kind,count,locator});};
-  if(purpose==='summary'){
-    if(b.design)add('design',1,'item_read mode=design');
-    add('patches',(b.patches||[]).length,'item_read mode=history');
-    add('rounds',(b.rounds||[]).length,'item_read mode=history');
-    add('owner_decisions',(b.ownerDecisions||[]).length,'item_read mode=history');
-  }else if(['design','coding','review','handoff'].includes(purpose)){
-    add('historical_rounds',(b.rounds||[]).length,'item_read mode=history');
-    add('historical_patches',Math.max(0,(b.patches||[]).length-(currentPatch(b)?1:0)),'item_read mode=history');
-  }
-  return out;
-}
+function omittedFor(_node,_purpose){return [];}
 function completenessFor(purpose){return purpose==='full'?'full':purpose==='history'?'partial':purpose==='summary'?'summary':'partial';}
 
 function createWorkContextManager({now=()=>new Date().toISOString()}={}){
@@ -189,7 +172,7 @@ function executionWorkContext(item,{readCard,readCircle}={}){
     if(card&&card.stage!=='dropped')cards.push(card);
   }
   const contracts=cards.map(card=>({
-    id:card.id,title:card.title,designVersion:Number(card.design?.version||0),
+    id:card.id,title:card.title,phaseId:Number(card.phase?.id||0)||null,designVersion:Number(card.design?.version||0),
     goal:card.design?.goal||card.job?.goal||'',
     scope:(card.job?.areas||[]).join(' · '),
     keep:card.design?.keep||[],

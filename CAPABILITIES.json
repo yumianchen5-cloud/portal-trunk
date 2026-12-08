@@ -1,0 +1,74 @@
+{
+  "schema": "portal-trunk.capabilities.v2",
+  "product": "PortalTrunk Workstation",
+  "surfaces": [
+    "mcp",
+    "web",
+    "http",
+    "cli"
+  ],
+  "locales": [
+    "en",
+    "zh-CN"
+  ],
+  "domains": {
+    "identity": [
+      "read",
+      "create",
+      "display",
+      "role",
+      "lifecycle",
+      "control",
+      "grant",
+      "key.issue",
+      "key.revoke"
+    ],
+    "work": [
+      "card",
+      "design",
+      "workset",
+      "fix",
+      "review",
+      "log",
+      "circle"
+    ],
+    "execution": [
+      "execute",
+      "run_read",
+      "run_wait",
+      "run_control",
+      "verify",
+      "merge",
+      "rollback"
+    ],
+    "messages": [
+      "list",
+      "thread",
+      "pending",
+      "send",
+      "read",
+      "reply",
+      "markSeen",
+      "markHandled",
+      "update",
+      "remove"
+    ],
+    "search": [
+      "work",
+      "design",
+      "review",
+      "work_log",
+      "work_message",
+      "execution",
+      "fix"
+    ],
+    "workspace": [
+      "read_file",
+      "write_file",
+      "edit_file",
+      "glob",
+      "grep",
+      "run_command"
+    ]
+  }
+}

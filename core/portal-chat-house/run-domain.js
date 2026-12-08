@@ -516,6 +516,14 @@ function createPortalRunDomain({
     return workspace;
   };
 
+  const waiters = new Map();
+  function notifyWaiters(run) {
+    const set = waiters.get(run && run.id);
+    if (!set || !set.size) return;
+    for (const fn of [...set]) {
+      try { fn(run); } catch (_) {}
+    }
+  }
   function write(run) {
     const id=canonicalRunId(run&&run.id);
     if(!id)throw fail('RUN_ID_INVALID','refuse to persist an invalid run id');
@@ -523,6 +531,7 @@ function createPortalRunDomain({
     fs.writeFileSync(tmp, JSON.stringify(run, null, 2));
     fs.renameSync(tmp, file);
     if(typeof onChange==='function'){try{onChange(run.id,run)}catch(_){/* A derived read cache never owns the committed run. */}}
+    notifyWaiters(run);
     return run;
   }
   function loadRaw(id) {
@@ -711,7 +720,7 @@ function createPortalRunDomain({
     const text = String(task || '').trim();
     if (!text && !(Array.isArray(steps) && steps.length)) throw fail('RUN_TASK_REQUIRED', 'run 需要 task 或 workflow steps');
     const kind = String(origin && origin.kind || '');
-    if (kind !== 'chat' && kind !== 'work') throw fail('RUN_ORIGIN_INVALID', 'run 来源只能是 chat 或 work');
+    if (kind !== 'chat' && kind !== 'private' && kind !== 'work') throw fail('RUN_ORIGIN_INVALID', 'run 来源只能是 chat、private 或 work');
     const normalizedExecutor = normalizeExecutor(executor, 'script');
     if (!EXECUTORS.has(normalizedExecutor)) throw fail('RUN_EXECUTOR_INVALID', '不认识的执行器：' + String(executor));
     const workflow = normalizeWorkflow(steps, { task: text, executor: normalizedExecutor, route });
@@ -744,7 +753,7 @@ function createPortalRunDomain({
         }
         if(!intentKey&&!old.idempotencyKey&&old.actorId===who&&sameDefinition
           &&old.scope?.kind===kind&&sameSource(old)
-          &&(kind==='chat'||old.scope?.workRef===String(origin.workRef||'').trim()&&old.scope?.round===Number(origin.round||0))
+          &&(kind==='chat'||kind==='private'||old.scope?.workRef===String(origin.workRef||'').trim()&&old.scope?.round===Number(origin.round||0))
           &&(['queued','running','waiting','interrupted','lost','failed'].includes(old.status)
             ||(kind==='work'&&old.status==='succeeded')))
           return {...clone(old),reused:true};
@@ -754,12 +763,12 @@ function createPortalRunDomain({
     const id = canonicalRunId(idFactory());
     if(!id)throw fail('RUN_ID_INVALID','idFactory 必须生成 canonical run UUID');
     let scope;
-    if (kind === 'chat') {
+    if (kind === 'chat' || kind === 'private') {
       const conversationId = String(origin.conversationId || '').trim();
-      if (!conversationId) throw fail('RUN_ORIGIN_INVALID', '聊天来源的 run 需要 conversationId');
+      if (kind === 'chat' && !conversationId) throw fail('RUN_ORIGIN_INVALID', '聊天来源的 run 需要 conversationId');
       const workspace = workspaceFor(id);
       fs.mkdirSync(path.join(workspace, 'tmp'), { recursive: true });
-      scope = { kind: 'chat', conversationId, workspace };
+      scope = kind === 'chat' ? { kind: 'chat', conversationId, workspace } : { kind: 'private', workspace };
     } else {
       const workRef = String(origin.workRef || '').trim();
       const round = Number(origin.round || 0);
@@ -815,8 +824,8 @@ function createPortalRunDomain({
     if (what === 'write' && target && !inside(target, canonicalWorkspace)) {
       return {
         ok: false, code: 'RUN_SCOPE_WRITE_DENIED',
-        reason: run.scope.kind === 'chat'
-          ? '这是共享仓库的路径；要改共享代码，先去会议室认领施工'
+        reason: (run.scope.kind === 'chat' || run.scope.kind === 'private')
+          ? '这是共享仓库的路径；私有/临时执行不能改共享代码，先去会议室认领施工'
           : '这次执行只能写自己的工作区；要合入共享代码，走这次执行的合入',
       };
     }
@@ -1727,8 +1736,75 @@ function createPortalRunDomain({
     return rows.slice(0, Math.max(1, Number(limit) || 50));
   }
 
+  function waitForChange(id, { actorId = null, afterSeq = 0, timeoutMs = 15000, signal = null } = {}) {
+    const initial = mustLoad(id);
+    if (actorId && String(initial.actorId) !== String(actorId)) {
+      throw fail('RUN_ACTOR_MISMATCH', '这次执行属于 ' + initial.actorId);
+    }
+    const SETTLED = new Set(['succeeded', 'failed', 'lost', 'interrupted', 'aborted', 'waiting']);
+    const seqOf = r => Number((r && Array.isArray(r.events) && r.events.length ? r.events[r.events.length - 1].seq : 0) || 0);
+    const isSettled = r => SETTLED.has(String(r && r.status || ''));
+    const requestedAfter = Number(afterSeq || 0);
+    const startStatus = String(initial.status || '');
+    const initialSeq = seqOf(initial);
+    const makeResult = (r, { changed, timedOut, aborted }) => ({
+      ok: true,
+      changed: Boolean(changed),
+      timedOut: Boolean(timedOut),
+      aborted: Boolean(aborted),
+      settled: isSettled(r),
+      seq: seqOf(r),
+      run: plainRun(r),
+      progress: progress(r.id, { afterSeq: requestedAfter }),
+      resume: resumeInfo(r.id),
+    });
+    if (isSettled(initial) || (requestedAfter > 0 && initialSeq > requestedAfter)) {
+      return Promise.resolve(makeResult(initial, { changed: true, timedOut: false, aborted: false }));
+    }
+    if (signal && signal.aborted) {
+      return Promise.resolve(makeResult(initial, { changed: false, timedOut: false, aborted: true }));
+    }
+    const clampedMs = Math.max(50, Math.min(60000, Number(timeoutMs) || 15000));
+    return new Promise((resolve) => {
+      let done = false;
+      let timer = null;
+      let set = waiters.get(initial.id);
+      if (!set) { set = new Set(); waiters.set(initial.id, set); }
+      const cleanup = () => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (set) { set.delete(onUpdate); if (!set.size) waiters.delete(initial.id); }
+        if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
+      };
+      const finish = (r, flags) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        resolve(makeResult(r, flags));
+      };
+      const onUpdate = (updated) => {
+        const curSeq = seqOf(updated);
+        const statusChangedMeaningfully = String(updated.status || '') !== startStatus && !(startStatus === 'queued' && String(updated.status || '') === 'running');
+        if (isSettled(updated) || (requestedAfter > 0 && curSeq > requestedAfter) || (requestedAfter > 0 && statusChangedMeaningfully)) {
+          finish(updated, { changed: true, timedOut: false, aborted: false });
+        }
+      };
+      const onAbort = () => {
+        const latest = load(initial.id) || initial;
+        finish(latest, { changed: false, timedOut: false, aborted: true });
+      };
+      set.add(onUpdate);
+      if (signal && typeof signal.addEventListener === 'function') signal.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => {
+        const latest = load(initial.id) || initial;
+        const curSeq = seqOf(latest);
+        const changed = isSettled(latest) || String(latest.status || '') !== startStatus || (requestedAfter > 0 && curSeq > requestedAfter);
+        finish(latest, { changed, timedOut: !changed, aborted: false });
+      }, clampedMs);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    });
+  }
   function detail(id) { return projectRunDetail(mustLoad(id)); }
-  return Object.freeze({ create, authorize, authorizeDelegate, recordDelegate, start, resume, advanceGate, abort, read, progress, detail, list, resumeInfo, verify, mergeGate, merge, rollbackMerge, dir: runsDir });
+  return Object.freeze({ create, authorize, authorizeDelegate, recordDelegate, start, resume, advanceGate, abort, read, progress, detail, list, resumeInfo, waitForChange, verify, mergeGate, merge, rollbackMerge, dir: runsDir });
 }
 
 module.exports = { createPortalRunDomain, projectRunUsageReceipts, readRunUsageReceipts, projectRunDelegates, projectRunUsageSummary, projectRunDetail };

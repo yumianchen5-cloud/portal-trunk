@@ -4,7 +4,7 @@ const path=require('path');
 const {createPortalTrunk}=require('./app');
 async function main(){
   const args=process.argv.slice(2),command=args.shift()||'help';
-  if(command==='help'){console.log('PortalTrunk\n  init          create Human, Worker and Reviewer credentials\n  serve         open the local Web workshop (port 4317)\n  mcp           serve MCP over stdio\n  call ACTION JSON  call the same API used by Web and MCP\n  demo          run an isolated Identity → Work → Run → Evidence/Review demo\n\nPORTAL_TRUNK_DATA (default .portal-trunk), PORTAL_TRUNK_WORKSPACE,\nPORTAL_TRUNK_TOKEN, PORTAL_TRUNK_URL, PORTAL_TRUNK_PORT');return;}
+  if(command==='help'){console.log('PortalTrunk\n  init          create the Human controller credential\n  serve         open the local Web workshop (port 4317)\n  mcp           serve MCP over stdio\n  call ACTION JSON  call the same API used by Web and MCP\n  demo          run an isolated Identity → Work (controlled execution) → Evidence/Review demo\n\nPORTAL_TRUNK_DATA (default .portal-trunk), PORTAL_TRUNK_WORKSPACE,\nPORTAL_TRUNK_TOKEN, PORTAL_TRUNK_URL, PORTAL_TRUNK_PORT');return;}
   if(command==='demo'){console.log(JSON.stringify(await require('./demo').demo(),null,2));return;}
   const token=process.env.PORTAL_TRUNK_TOKEN||'';
   if(['call','mcp'].includes(command)&&process.env.PORTAL_TRUNK_URL){
@@ -22,10 +22,13 @@ async function main(){
     if(command==='init')console.log(JSON.stringify(app.initialize(),null,2));
     else if(command==='call'){
       let result=await app.call(token,args[0],JSON.parse(args[1]||'{}'));
-      if(['run.start','run.resume'].includes(args[0])){
-        let current=await app.call(token,'run.read',{id:result.id});
-        while(['queued','running'].includes(current.run.status)){await new Promise(resolve=>setTimeout(resolve,50));current=await app.call(token,'run.read',{id:result.id});}
-        result=current;
+      if(['run.start','run.resume','work.execute'].includes(args[0])||(args[0]==='work.run_control'&&['start','resume'].includes((JSON.parse(args[1]||'{}')).op))){
+        const targetId=result&&(result.id||(result.run&&result.run.id));
+        if(targetId){
+          let current=await app.call(token,'work.run_read',{id:targetId});
+          while(['queued','running'].includes(current.run.status)){await new Promise(resolve=>setTimeout(resolve,50));current=await app.call(token,'work.run_read',{id:targetId});}
+          result=current;
+        }
       }
       console.log(JSON.stringify(result,null,2));
     }

@@ -63,7 +63,7 @@ function normalizeContext(raw){
   const x=raw&&typeof raw==='object'?raw:{};
   const requirements=(Array.isArray(x.requirements)?x.requirements:[]).map(r=>({
     ref:text(r&&r.ref,500),text:text(r&&r.text,3000),workRef:text(r&&r.workRef,300)||null,
-    designVersion:Number(r&&r.designVersion||0)||null,clauseIndex:Number(r&&r.clauseIndex||0)||null
+    phaseId:r&&r.phaseId==null?null:Number(r.phaseId),designVersion:Number(r&&r.designVersion||0)||null,clauseIndex:Number(r&&r.clauseIndex||0)||null
   })).filter(r=>r.ref&&r.text);
   const evidenceCatalog=(Array.isArray(x.evidenceCatalog)?x.evidenceCatalog:[]).map(e=>({
     ref:text(e&&e.ref,500),kind:text(e&&e.kind,100),freshness:['resolved','stale','absent'].includes(String(e&&e.freshness))?String(e.freshness):'absent',

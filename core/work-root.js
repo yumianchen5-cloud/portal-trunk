@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto=require('crypto');
-const {WORK_SCHEMA,createWorkBody,applyWorkAction,normalizeWorkBody}=require('./work-next/model');
+const {WORK_SCHEMA,createWorkBody,applyWorkAction,normalizeWorkBody,currentPhaseDesign,buildExecutionReceipt}=require('./work-next/model');
 const {assertGlobalClaimAvailable}=require('./work-next/engine');
 
 const DOMAIN_ID='house.work';
@@ -9,6 +9,8 @@ const INDEX_ID='meta:index';
 const REL_TYPES=new Set(['contains','blocks','depends_on','syncs_with','leads_to','derives_from']);
 const ACYCLIC=new Set(['contains','blocks','depends_on','leads_to','derives_from']);
 const TERMINAL=new Set(['done','dropped']);
+const CONTINUITY_CLOSED=new Set(['done','dropped']);
+const isContinuityClosed=b=>!b||CONTINUITY_CLOSED.has(String(b.stage||''))||(b.lane==='card'&&b.phase&&b.phase.status==='passed');
 const WORK_HOT_NODE_MAX_BYTES=768*1024;
 const jsonDigest=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const installedRoots=new WeakSet();
@@ -72,6 +74,16 @@ function cachedIndex(root,rowsArg){
 }
 // A deleted log keeps a tombstone: that it existed stays, its text does not.
 function tombstoneLog(node,t){return{...node,text:'',history:(node.history||[]).map(h=>({at:h.at,actor:h.actor})),deleted:true,tombstone:t,version:Number(node.version||1)+1,updatedAt:t.at};}
+function compactTerminalWorkBody(raw){
+  const b=normalizeWorkBody(raw);if(b.lane!=='work'||!TERMINAL.has(String(b.stage||'')))return{body:b,changed:false};
+  const before=JSON.stringify(b);
+  b.coding={activeCoders:[],roundCoders:[],fileClaims:{},parts:{}};
+  b.responsibility={coding:{pending:[],unclaimed:[]},design:null,patch:null};
+  b.resourceRefs=[];b.candidate=null;b.rounds=[];
+  if(b.review&&b.review.all)b.review={mode:'all',openedAt:b.review.openedAt||null,requiredEffectActors:[],code:null,effect:{},all:{status:b.review.all.status,by:b.review.all.by||null,executor:b.review.all.executor||null,at:b.review.all.at||null,note:''}};
+  if(b.workset){b.workset.requirementsFrozen=false;b.workset.requirements=[];b.workset.forOwner=[];}
+  return{body:b,changed:JSON.stringify(b)!==before};
+}
 function rowsOf(root){const s=root.read(),rows=s&&s.domains&&s.domains[DOMAIN_ID];return rows&&typeof rows==='object'?rows:{};}
 function recNode(rec){return rec&&rec.node?clone(rec.node):null;}
 function isWorkNode(n){return !!(n&&n.type==='work-plan'&&n.domain===DOMAIN_ID&&n.body&&n.body.schema===WORK_SCHEMA);}
@@ -142,7 +154,7 @@ function normalizeMembers(source){return uniq(source());}
 function continuityTargets(body,actor,members){
   const b=normalizeWorkBody(body),ms=new Set(normalizeMembers(()=>members)),out=new Set();
   const add=x=>{const id=String(x||'').trim();if(id&&ms.has(id))out.add(id);};
-  if(b.lane==='fix'||TERMINAL.has(String(b.stage||'')))return [];
+  if(b.lane==='fix'||isContinuityClosed(b))return [];
   const resp=b.responsibility||{},stage=String(b.stage||'');
   // Work continuity means "I am actually in this work now", not "I once touched it".
   // Historical authors/coders/reviewers stay in House history and can be searched there;
@@ -213,7 +225,7 @@ function installWorkRoot({root,identityProvider,credentialForActor,ownerId,membe
     if(node.body.lane==='fix')return null; // a fix leaves one log, not a work bucket in anyone's memory
     const id=String(node.id),k=key('continuity',id),prev=read(coll,k),priorTargets=prev&&prev.targets&&typeof prev.targets==='object'?clone(prev.targets):{};
     const currentTargets=new Set([...continuityTargets(node.body,organizing?'':actor,currentMembers()),...participants]);
-    const terminal=!!deleted||TERMINAL.has(String(node.body.stage||''));
+    const terminal=!!deleted||isContinuityClosed(node.body);
     if(!currentTargets.size&&!Object.keys(priorTargets).length&&!prev)return null;
     const nextTargets=clone(priorTargets);
     for(const who of Object.keys(priorTargets)){
@@ -234,6 +246,7 @@ function installWorkRoot({root,identityProvider,credentialForActor,ownerId,membe
     if(!a||!b)err('NODE_MISSING','relation endpoints must exist');if(from===to)err('SELF_RELATION','cannot relate node to itself');
     const rels=relationRows(read,keys),dup=rels.find(r=>r&&r.status==='active'&&relationSame(r,type,from,to));if(dup)return{relation:clone(dup),unchanged:true};
     if(type==='contains'&&a.type!=='circle')err('BAD_ENDPOINT','contains from must be circle');
+    if(type==='contains'&&!(b.type==='circle'||(b.type==='work-plan'&&b.body&&b.body.schema==='house.work.next.v1'&&b.body.lane==='card')))err('CIRCLE_MEMBER_FORBIDDEN','Circle 只允许包含 Card 或子 Circle，不允许把其他类型节点塞进 Circle');
     if(type==='contains'&&b.type==='circle'&&rels.some(r=>r.status==='active'&&r.type==='contains'&&r.toNodeId===to&&r.fromNodeId!==from))err('CIRCLE_PARENT_CONFLICT','circle already has a parent');
     if(ACYCLIC.has(type)&&wouldCycle(rels,type,from,to))err('CYCLE','relation would cycle');
     const id=String(params.id||crypto.randomUUID()),at=String(params.at||now());
@@ -282,17 +295,116 @@ function installWorkRoot({root,identityProvider,credentialForActor,ownerId,membe
       apply(coll,key('work',id),{...rec,node});
       return{id,archiveRef:m.archiveRef,removed};
     }},
+    currentTruthCompact:{door:{kind:'self'},eventKind:'house.work.current_truth_compacted',apply({apply,read,keys,actor,subject,params}){
+      if(subject!==actor)err('DENIED');assertMember(actor);
+      const gateId=txt(params.worksetRef,'worksetRef',200),gateRec=read(coll,key('work',gateId)),gate=gateRec&&gateRec.node;
+      if(!gate||normalizeWorkBody(gate.body).lane!=='work'||normalizeWorkBody(gate.body).stage!=='coding'||!normalizeWorkBody(gate.body).coding.activeCoders.includes(actor))
+        err('CODER_REQUIRED','current truth GC 只允许当前正在施工的 Workset operator 执行');
+      const at=String(params.at||now()),ids=idsByKind(keys,'work'),current=new Map(),records=new Map();
+      let worksCompacted=0,cardsRevived=0,receiptsEnriched=0,jobsCompacted=0,logsCompacted=0,logsRetired=0;
+      for(const id of ids){
+        const rec=read(coll,key('work',id));if(!rec||!rec.node)continue;records.set(id,rec);
+        const node=clone(rec.node),before=clone(node.body),body=normalizeWorkBody(node.body);
+        // Old Review PASS auto-closed Cards. A machine-proven workset closure becomes a passed Phase, not an explicit whole-Card finish.
+        if(body.lane==='card'&&body.stage==='done'&&body.closedBy&&body.closedBy.worksetRef){
+          body.stage='active';body.phase={...(body.phase||{id:Math.max(1,Number(body.round||1))}),status:'passed',passedAt:body.phase&&body.phase.passedAt||body.closedBy.at||node.updatedAt,passedByWorkset:body.closedBy.worksetRef,designVersion:body.phase&&body.phase.designVersion!=null?body.phase.designVersion:Number(body.design&&body.design.version||0)||null};
+          body.closedBy=null;cardsRevived++;
+        }
+        if(body.lane==='card'&&(body.stage==='done'||(body.stage==='active'&&body.phase&&body.phase.status==='passed'))){
+          body.coding={activeCoders:[],roundCoders:[],fileClaims:{},parts:{}};
+          body.responsibility={coding:{pending:[],unclaimed:[]},design:null,patch:null};
+          body.candidate=null;body.review=null;body.patches=[];body.skips=[];body.ownerDecisions=[];
+          if(body.migration&&typeof body.migration==='object'){
+            delete body.migration.revisions;delete body.migration.contributionHistory;
+            if(body.migration.designCard&&typeof body.migration.designCard==='object')delete body.migration.designCard.raw;
+          }
+        }
+        node.body=body;current.set(id,node);
+        if(JSON.stringify(before)!==JSON.stringify(body))worksCompacted++;
+      }
+      // Enrich each Card receipt from the terminal Workset that actually carried verification/review evidence.
+      for(const [id,job] of current){
+        const b=job.body;if(b.lane!=='work'||!TERMINAL.has(String(b.stage||'')))continue;
+        const review=b.review&&b.review.all,reviewEvidence=review&&review.evidence,snap=reviewEvidence&&reviewEvidence.evidenceSnapshot;
+        const deps=(snap&&Array.isArray(snap.evidenceCatalog)?snap.evidenceCatalog:[]).filter(e=>e&&e.kind==='dependency'&&e.ref&&e.hash).map(e=>({ref:e.ref,hash:e.hash,scope:clone(e.scope||[]),note:e.note||null}));
+        const verification=Object.values(b.coding&&b.coding.parts||{}).map(x=>String(x&&x.verification||'').trim()).filter(Boolean).join('；')||null;
+        for(const ref of b.workset&&b.workset.phaseTargets||[]){
+          const card=current.get(ref);if(!card||card.body.lane!=='card')continue;
+          const frozen=b.workset.cardPhases&&b.workset.cardPhases[ref]||{phaseId:Number(b.workset.cardRounds&&b.workset.cardRounds[ref]||card.body.phase&&card.body.phase.id||1),designVersion:null};
+          const phaseId=Number(frozen.phaseId||1),rows=card.body.phaseReceipts||[];let rec=rows.find(x=>Number(x.phaseId)===phaseId);
+          if(!rec){rec={phaseId,designVersion:frozen.designVersion==null?null:Number(frozen.designVersion),worksetRef:id,at:review&&review.at||job.updatedAt,reviewer:review&&review.by||null,reviewVerdict:review&&review.status||'pass',verification,resourceRefs:clone(b.resourceRefs||[]),rollbackRef:null,dependencyEvidence:deps,core:null};rows.push(rec);receiptsEnriched++;}
+          else{
+            const before=JSON.stringify(rec);if(!rec.worksetRef)rec.worksetRef=id;if(!rec.verification&&verification)rec.verification=verification;if(!(rec.dependencyEvidence||[]).length&&deps.length)rec.dependencyEvidence=deps;if(!(rec.resourceRefs||[]).length&&(b.resourceRefs||[]).length)rec.resourceRefs=clone(b.resourceRefs);if(!rec.reviewer&&review&&review.by)rec.reviewer=review.by;
+            if(JSON.stringify(rec)!==before)receiptsEnriched++;
+          }
+          card.body.phaseReceipts=rows;
+        }
+        // Terminal Worksets are not history stores. All durable regression evidence is now on Phase receipts.
+        if(b.lane==='work'){
+          const compacted=compactTerminalWorkBody(b);job.body=compacted.body;if(compacted.changed)jobsCompacted++;
+        }
+      }
+      // Persist normalized work rows; hot mutation provenance is metadata only.
+      for(const [id,node] of current){
+        const source=records.get(id);if(!source)continue;const nextHistory=(source.history||[]).map(h=>({at:h.at,actor:h.actor,action:h.action,version:h.version})).slice(-24);
+        if(JSON.stringify(source.node)!==JSON.stringify(node)||JSON.stringify(source.history||[])!==JSON.stringify(nextHistory))
+          apply(coll,key('work',id),{...source,node,history:nextHistory});
+      }
+      // Logs follow current Phase. Cross-card logs shed only stale bindings; direct Circle logs are untouched.
+      for(const lid of idsByKind(keys,'log')){
+        const lr=read(coll,key('log',lid));if(!lr||!lr.node||lr.node.deleted||lr.node.receipt)continue;const ln=clone(lr.node),before=JSON.stringify(ln),job=ln.worksetRef&&current.get(String(ln.worksetRef));
+        if((!ln.phaseBindings||!Object.keys(ln.phaseBindings).length)&&job&&job.body.lane==='work')ln.phaseBindings=clone(job.body.workset&&job.body.workset.cardPhases||{});
+        const keepRefs=[];for(const ref of ln.workRefs||[]){
+          const w=current.get(ref);if(!w)continue;
+          if(w.body.lane==='work'){if(!TERMINAL.has(String(w.body.stage||'')))keepRefs.push(ref);continue;}
+          if(w.body.lane!=='card'){keepRefs.push(ref);continue;}
+          const cur=w.body.phase,bound=ln.phaseBindings&&ln.phaseBindings[ref],cardActive=!!cur&&cur.status==='active'&&!['done','dropped'].includes(String(w.body.stage||''));
+          if(!cardActive)continue;
+          if(bound){if(Number(bound.phaseId)===Number(cur.id))keepRefs.push(ref);continue;}
+          const opened=Date.parse(cur.openedAt||''),made=Date.parse(ln.createdAt||'');
+          const curD=currentPhaseDesign(w.body),dv=curD?Number(curD.version||0)||null:null;
+          if(Number(cur.id)===1){ln.phaseBindings={...(ln.phaseBindings||{}),[ref]:{phaseId:1,designVersion:dv}};keepRefs.push(ref);}
+          else if(Number.isFinite(opened)&&Number.isFinite(made)&&made>=opened){ln.phaseBindings={...(ln.phaseBindings||{}),[ref]:{phaseId:Number(cur.id),designVersion:dv}};keepRefs.push(ref);}
+        }
+        ln.workRefs=uniq(keepRefs);for(const ref of Object.keys(ln.phaseBindings||{}))if(!ln.workRefs.includes(ref))delete ln.phaseBindings[ref];
+        if(ln.worksetRef&&job&&TERMINAL.has(String(job.body.stage||''))&&!ln.workRefs.length)ln.circleRefs=[];
+        if(!ln.workRefs.length&&!(ln.circleRefs||[]).length){apply(coll,key('log',lid),{...lr,node:tombstoneLog(ln,{at,actor,cause:'current-truth-gc',reason:'旧 Phase / 终态 Workset 日志退出当前事实'})});logsRetired++;continue;}
+        ln.history=(ln.history||[]).map(h=>({at:h.at,actor:h.actor})).slice(-16);
+        if(JSON.stringify(ln)!==before){ln.version=Number(ln.version||1)+1;ln.updatedAt=at;apply(coll,key('log',lid),{...lr,node:ln});logsCompacted++;}
+      }
+      return{worksetRef:gateId,worksCompacted,cardsRevived,receiptsEnriched,jobsCompacted,logsCompacted,logsRetired};
+    }},
     workCreate:{door:{kind:'self'},eventKind:'house.work.created',apply({apply,read,actor,subject,params}){
       if(subject!==actor)err('DENIED');assertMember(actor);const id=String(params.id||crypto.randomUUID());if(read(coll,key('work',id)))err('DUPLICATE','work exists');
       const lane=['work','fix'].includes(String(params.lane||''))?String(params.lane):'card',stage=String(params.stage||(lane==='card'?'draft':'coding')),at=String(params.at||now()),ms=currentMembers();
-      const body=createWorkBody({stage,source:params.source,understanding:params.understanding,possibilities:params.possibilities,openQuestions:params.openQuestions,scope:params.scope,doneWhen:params.doneWhen,notes:params.notes,stageAt:at,summary:params.summary,cardKind:params.cardKind,author:actor,fix:params.fix||null,lane,workset:params.workset||null,migration:params.migration||null});
+      const wsInput=params.workset?clone(params.workset):null;
+      const openedCards=[];
+      if(lane==='work'&&wsInput&&Array.isArray(wsInput.cards)){
+        const ctx={actor,ownerId:owner,members:ms,verifyOwnerDecision,now:at};
+        wsInput.cardPhases=clone(wsInput.cardPhases||{});
+        for(const ref of uniq(wsInput.cards)){
+          const rec=read(coll,key('work',ref));if(!rec||!rec.node)continue;
+          const card=clone(rec.node),cb=normalizeWorkBody(card.body);
+          if(cb.lane==='card'&&cb.stage==='active'&&cb.phase&&cb.phase.status==='passed'){
+            card.body=applyWorkAction(cb,'phase.open',{reason:'work_start:'+id},ctx);
+            card.version=Number(card.version||0)+1;card.updatedAt=at;
+            wsInput.cardPhases[ref]={phaseId:Number(card.body.phase.id),designVersion:card.body.design?Number(card.body.design.version||0)||null:null};
+            openedCards.push({rec,card});
+          }
+        }
+      }
+      const body=createWorkBody({stage,source:params.source,understanding:params.understanding,possibilities:params.possibilities,openQuestions:params.openQuestions,scope:params.scope,doneWhen:params.doneWhen,notes:params.notes,stageAt:at,summary:params.summary,cardKind:params.cardKind,author:actor,fix:params.fix||null,lane,workset:wsInput,migration:params.migration||null});
       const node={id,rootId:id,parentId:null,type:'work-plan',space:'meeting',branch:'work',branchPath:['meeting','work'],title:txt(params.title,'title',500),status:'active',creatorActor:actor,participants:uniq([owner,...ms]),visibility:'house',owner:null,assignee:null,waitingFor:null,capabilities:['work','history','search'],time:null,fields:{},presentation:null,source:{kind:'trunk-root',ref:id},createdAt:at,updatedAt:at,version:1,domain:DOMAIN_ID,body};
+      for(const {rec,card} of openedCards){
+        const history=[...(rec.history||[]).map(h=>({at:h.at,actor:h.actor,action:h.action,version:h.version})),{at,actor,action:'phase.open',version:card.version}].slice(-24);
+        apply(coll,key('work',card.id),{...rec,node:card,history});
+        touchContinuity(apply,read,card,{actor,action:'phase.open',at});
+      }
       apply(coll,key('work',id),{id:key('work',id),kind:'work',ref:id,node,history:[{at,actor,action:'created'}]});touchContinuity(apply,read,node,{actor,action:'created',at});return clone(node);
     }},
     workMutate:{door:{kind:'self'},eventKind:'house.work.mutated',apply({apply,read,keys,actor,subject,params}){
       if(subject!==actor)err('DENIED');assertMember(actor);const id=txt(params.id,'work id',200),rec=read(coll,key('work',id));if(!rec)err('NOT_FOUND','work not found');
       const node=clone(rec.node);requireVersion(node.version,params.expectedVersion);const action=txt(params.action,'action',100),input=clone(params.input||{});
-      if(action==='card.close'&&input.worksetRef)err('REVIEW_REQUIRED','正式卡在施工终审通过的同一次操作中收口');
       if(action==='coding.claim'||action==='work.scope'){const nodes=workNodes(read,keys);assertGlobalClaimAvailable({nodes},id,input.files||[]);}
       const at=String(params.at||now()),ctx={actor,ownerId:owner,members:currentMembers(),verifyOwnerDecision,now:at};
       const write=(source,next,step,summary)=>{
@@ -300,41 +412,115 @@ function installWorkRoot({root,identityProvider,credentialForActor,ownerId,membe
         next.version=Number(next.version||0)+1;next.updatedAt=at;
         const nodeBytes=Buffer.byteLength(JSON.stringify(next));
         if(nodeBytes>WORK_HOT_NODE_MAX_BYTES)err('WORK_HOT_FACT_LIMIT','这张 Work current node 已超过热状态预算',{bytes:nodeBytes,limit:WORK_HOT_NODE_MAX_BYTES});
-        const history=[...(source.history||[]),{at,actor,action:step,version:next.version,summary:String(summary||'')}];
+        // Keep only tiny mutation provenance in hot state; narrative history belongs nowhere in current Work.
+        const history=[...(source.history||[]).map(h=>({at:h.at,actor:h.actor,action:h.action,version:h.version})),{at,actor,action:step,version:next.version}].slice(-24);
         apply(coll,key('work',next.id),{...source,node:next,history});
       };
+      const openedOnScope=[];
+      if(action==='work.scope'&&Array.isArray(input.cards)){
+        input.cardPhases=clone(input.cardPhases||{});
+        for(const ref of uniq(input.cards)){
+          const target=read(coll,key('work',ref));if(!target||!target.node)continue;
+          const card=clone(target.node),cb=normalizeWorkBody(card.body);
+          if(cb.lane==='card'&&cb.stage==='active'&&cb.phase&&cb.phase.status==='passed'){
+            card.body=applyWorkAction(cb,'phase.open',{reason:'work_scope:'+id},ctx);
+            input.cardPhases[ref]={phaseId:Number(card.body.phase.id),designVersion:card.body.design?Number(card.body.design.version||0)||null:null};
+            openedOnScope.push({target,card});
+          }
+        }
+      }
       node.body=applyWorkAction(node.body,action,input,ctx);
       if((action==='content.update'||action==='design.write')&&input.title!==undefined)node.title=txt(input.title,'work title',500);
-      const closed=[];
-      const finalCardRefs=node.body.lane==='work'&&node.body.stage==='done'&&rec.node.body.stage==='review'
-        ?(node.body.workset.cardsDone||[]):[];
-      const unfinished=new Set(finalCardRefs.length?workNodes(read,keys).filter(w=>w.id!==id&&w.body.lane==='work'&&!TERMINAL.has(w.body.stage)).flatMap(w=>w.body.workset.cards):[]);
-      for(const ref of finalCardRefs){
+      const passed=[];
+      const finalPhaseRefs=node.body.lane==='work'&&node.body.stage==='done'&&rec.node.body.stage==='review'
+        ?(node.body.workset.phaseTargets||[]):[];
+      const unfinished=new Set(finalPhaseRefs.length?workNodes(read,keys).filter(w=>w.id!==id&&w.body.lane==='work'&&!TERMINAL.has(w.body.stage)).flatMap(w=>w.body.workset.cards):[]);
+      for(const ref of finalPhaseRefs){
         const target=read(coll,key('work',ref)),card=target&&clone(target.node);
-        if(!rec.node.body.workset?.cardRounds?.[ref]&&(!card||TERMINAL.has(card.body.stage)||unfinished.has(ref)))continue;
         if(!card)err('CARD_NOT_FOUND','终审期间正式卡已不存在：'+ref);
         if(unfinished.has(ref))err('CARD_WORK_IN_PROGRESS','还有施工未收口：'+ref);
-        if(Math.max(1,card.body.round||0)!==(rec.node.body.workset?.cardRounds?.[ref]||Math.max(1,card.body.round||0)))
-          err('CARD_ROUND_CHANGED','当前卡轮次已变化：'+ref);
-        card.body=applyWorkAction(card.body,'card.close',{worksetRef:id,note:node.title},ctx);
-        closed.push({target,card});
+        const current=normalizeWorkBody(card.body),legacyRound=rec.node.body.workset?.cardRounds?.[ref];
+        const frozen=rec.node.body.workset?.cardPhases?.[ref]||{phaseId:Number(legacyRound||current.phase&&current.phase.id||current.round||1),designVersion:Number(current.design&&current.design.version||0)||null};
+        if(Number(frozen.phaseId)!==Number(current.phase&&current.phase.id)||(frozen.designVersion!=null&&Number(frozen.designVersion)!==Number(current.design&&current.design.version||0)))
+          err('CARD_PHASE_CHANGED','当前 Card 阶段或 Design 已变化：'+ref);
+        const verification=Object.values(node.body.coding&&node.body.coding.parts||{}).map(x=>String(x&&x.verification||'').trim()).filter(Boolean).join('；');
+        const reviewEvidence=node.body.review&&node.body.review.all&&node.body.review.all.evidence,evidenceSnapshot=reviewEvidence&&reviewEvidence.evidenceSnapshot;
+        const dependencyEvidence=(evidenceSnapshot&&Array.isArray(evidenceSnapshot.evidenceCatalog)?evidenceSnapshot.evidenceCatalog:[]).filter(e=>e&&e.kind==='dependency'&&e.ref&&e.hash).map(e=>({ref:e.ref,hash:e.hash,scope:clone(e.scope||[]),note:e.note||null}));
+        card.body=applyWorkAction(card.body,'phase.pass',{phaseId:frozen.phaseId,designVersion:frozen.designVersion,worksetRef:id,receipt:{reviewer:node.body.review&&node.body.review.all&&node.body.review.all.by||actor,reviewVerdict:'pass',verification,resourceRefs:clone(node.body.resourceRefs||[]),dependencyEvidence}},ctx);
+        passed.push({target,card});
       }
-      write(rec,node,action,action==='round.open'?input.reason:params.summary);
+      if(finalPhaseRefs.length){
+        const passedPhase=new Map(passed.map(({card})=>[String(card.id),Number(card.body.phase&&card.body.phase.id||0)]));
+        for(const lid of idsByKind(keys,'log')){
+          const lr=read(coll,key('log',lid));if(!lr||!lr.node||lr.node.deleted)continue;const ln=clone(lr.node),beforeRefs=clone(ln.workRefs||[]),beforeCount=beforeRefs.length;let touched=false;
+          const keep=[];for(const ref of beforeRefs){
+            if(String(ref)===String(id)){touched=true;continue;}
+            if(passedPhase.has(String(ref))){
+              const bound=ln.phaseBindings&&ln.phaseBindings[ref],phaseId=passedPhase.get(String(ref));
+              if(bound&&Number(bound.phaseId)===phaseId){touched=true;if(ln.phaseBindings)delete ln.phaseBindings[ref];continue;}
+            }
+            keep.push(ref);
+          }
+          if(!touched)continue;ln.workRefs=uniq(keep);
+          if(!ln.workRefs.length){ln.circleRefs=[];apply(coll,key('log',lid),{...lr,node:tombstoneLog(ln,{at,actor,cause:'phase-passed',reason:'Phase PASS 后施工日志退出当前 Work'})});continue;}
+          if(ln.workRefs.length!==beforeCount){ln.history=(ln.history||[]).map(h=>({at:h.at,actor:h.actor})).slice(-16);ln.version=Number(ln.version||1)+1;ln.updatedAt=at;apply(coll,key('log',lid),{...lr,node:ln});}
+        }
+        node.body=compactTerminalWorkBody(node.body).body;
+      }
+      write(rec,node,action,['card.reopen','card.finish'].includes(action)?input.reason:params.summary);
+      for(const {target,card} of openedOnScope){
+        write(target,card,'phase.open',id);
+        touchContinuity(apply,read,card,{actor,action:'phase.open',at});
+      }
       const organizing=action==='content.update'&&!Object.keys(input.changes||{}).length&&input.title===undefined;
       touchContinuity(apply,read,node,{actor,action,at,organizing});
-      for(const {target,card} of closed){
-        write(target,card,'card.close',id);
-        touchContinuity(apply,read,card,{actor,action:'card.close',at});
+      for(const {target,card} of passed){
+        write(target,card,'phase.pass',id);
+        touchContinuity(apply,read,card,{actor,action:'phase.pass',at});
       }
       return clone(node);
     }},
     workRemove:{door:{kind:'self'},eventKind:'house.work.removed',apply({apply,read,keys,actor,subject,params,ABSENT}){
       if(subject!==actor)err('DENIED');assertMember(actor);const id=txt(params.id,'work id',200),rec=read(coll,key('work',id));if(!rec)err('NOT_FOUND','work not found');
       requireVersion(rec.node.version,params.expectedVersion);if(actor!==owner&&!String(params.ownerSaid||'').trim())err('OWNER_AUTHORITY_REQUIRED','work delete needs owner decision');
-      let removedMessages=0;
+      const at=String(params.at||now()),removedBody=normalizeWorkBody(rec.node.body),rolledBackPhases=[];
+      // Deleting an accidentally-started Workset must not leave the Card in a fake next Phase.
+      // Roll back only when this Workset is provably the sole opener and nobody has written new Phase truth on top of it.
+      if(removedBody.lane==='work'){
+        for(const ref of uniq(removedBody.workset&&removedBody.workset.cards||[])){
+          const cr=read(coll,key('work',ref));if(!cr||!cr.node)continue;
+          const card=clone(cr.node),cb=normalizeWorkBody(card.body),frozen=removedBody.workset&&removedBody.workset.cardPhases&&removedBody.workset.cardPhases[ref];
+          if(!frozen||cb.lane!=='card'||cb.stage!=='active'||!cb.phase||cb.phase.status!=='active')continue;
+          const phaseId=Number(cb.phase.id||0),frozenPhase=Number(frozen.phaseId||0),designVersion=Number(cb.design&&cb.design.version||0),frozenDesign=Number(frozen.designVersion||0);
+          if(!phaseId||phaseId!==frozenPhase||designVersion!==frozenDesign)continue;
+          if(!['work_start:'+id,'work_scope:'+id].includes(String(cb.roundReason||'')))continue;
+          let claimedElsewhere=false;
+          for(const wid of idsByKind(keys,'work')){
+            if(wid===id)continue;const wr=read(coll,key('work',wid));if(!wr||!wr.node)continue;const wb=normalizeWorkBody(wr.node.body);
+            if(wb.lane!=='work'||TERMINAL.has(String(wb.stage||'')))continue;
+            const wf=wb.workset&&wb.workset.cardPhases&&wb.workset.cardPhases[ref];
+            if(wf&&Number(wf.phaseId||0)===phaseId){claimedElsewhere=true;break;}
+          }
+          if(claimedElsewhere)continue;
+          let outsideEvidence=false;
+          for(const lid of idsByKind(keys,'log')){
+            const lr=read(coll,key('log',lid));if(!lr||!lr.node||lr.node.deleted)continue;const ln=lr.node,bound=ln.phaseBindings&&ln.phaseBindings[ref];
+            if(bound&&Number(bound.phaseId||0)===phaseId&&String(ln.worksetRef||'')!==id){outsideEvidence=true;break;}
+          }
+          if(outsideEvidence)continue;
+          const prev=(cb.phaseReceipts||[]).filter(x=>x&&Number(x.phaseId)<phaseId&&String(x.reviewVerdict||'')==='pass').sort((a,b)=>Number(b.phaseId)-Number(a.phaseId))[0];
+          if(!prev||Number(prev.phaseId)!==phaseId-1)continue;
+          cb.phase={id:Number(prev.phaseId),status:'passed',openedAt:null,passedAt:prev.at||null,passedByWorkset:prev.worksetRef||null,designVersion:prev.designVersion==null?null:Number(prev.designVersion)};
+          cb.roundReason=null;card.body=cb;card.version=Number(card.version||0)+1;card.updatedAt=at;
+          const history=[...(cr.history||[]).map(h=>({at:h.at,actor:h.actor,action:h.action,version:h.version})),{at,actor,action:'phase.rollback_orphaned_workset',version:card.version}].slice(-24);
+          apply(coll,key('work',card.id),{...cr,node:card,history});touchContinuity(apply,read,card,{actor,action:'phase.rollback_orphaned_workset',at});
+          rolledBackPhases.push({cardRef:card.id,fromPhase:phaseId,toPhase:Number(prev.phaseId)});
+        }
+      }
+      let removedMessages=0;const removedMessageIds=[];
       for(const mid of idsByKind(keys,'message')){const mr=read(coll,key('message',mid));if(!mr)continue;const f=mr.node.fields||{};if(String(f.canonicalWorkRef||mr.node.rootId||'')!==id)continue;
-        const at=String(params.at||now()),tid='message:'+mid+'@'+at,tomb={itemRef:mid,itemType:'work-message',actor,at,reason:'work removed',extra:{threadId:f.threadId||mid,parentMessageId:f.parentMessageId||null,from:f.from||null,createdAt:mr.node.createdAt||null,canonicalWorkRef:id,workRef:f.workRef||id,kind:f.kind||'message'}};
-        apply(coll,key('tombstone',tid),{id:key('tombstone',tid),kind:'tombstone',ref:tid,tombstone:tomb});apply(coll,key('message',mid),ABSENT);removedMessages++;
+        const tid='message:'+mid+'@'+at,tomb={itemRef:mid,itemType:'work-message',actor,at,reason:'work removed',extra:{threadId:f.threadId||mid,parentMessageId:f.parentMessageId||null,from:f.from||null,createdAt:mr.node.createdAt||null,canonicalWorkRef:id,workRef:f.workRef||id,kind:f.kind||'message'}};
+        apply(coll,key('tombstone',tid),{id:key('tombstone',tid),kind:'tombstone',ref:tid,tombstone:tomb});apply(coll,key('message',mid),ABSENT);removedMessages++;removedMessageIds.push(mid);
       }
       for(const rid of idsByKind(keys,'relation')){const rr=read(coll,key('relation',rid));if(!rr||!rr.relation)continue;const r=clone(rr.relation);if(r.status!=='active'&&r.status!=='broken')continue;if(r.fromNodeId!==id&&r.toNodeId!==id)continue;
         if(r.type==='blocks'&&r.toNodeId===id&&r.fromNodeId!==id&&r.status==='active'){r.status='broken';r.version=Number(r.version||1)+1;r.updatedAt=String(params.at||now());r.broken={at:r.updatedAt,actor,cause:'prereq-deleted',prereqRef:id,prereqTitle:r.toSnapshot&&r.toSnapshot.title};}
@@ -343,7 +529,7 @@ function installWorkRoot({root,identityProvider,credentialForActor,ownerId,membe
       }
       for(const lid of idsByKind(keys,'log')){const lr=read(coll,key('log',lid));if(!lr||lr.node.deleted||!(lr.node.workRefs||[]).includes(id))continue;const ln=clone(lr.node),at=String(params.at||now());ln.workRefs=ln.workRefs.filter(x=>x!==id);
         apply(coll,key('log',lid),{...lr,node:ln.workRefs.length||(ln.circleRefs||[]).length?{...ln,version:Number(ln.version||1)+1,updatedAt:at}:tombstoneLog(ln,{at,actor,cause:'target-deleted',reason:rec.node.title+' 被删除'})});}
-      touchContinuity(apply,read,rec.node,{actor,action:'removed',at:String(params.at||now()),deleted:true});apply(coll,key('work',id),ABSENT);return{deleted:id,title:rec.node.title,removedMessages};
+      touchContinuity(apply,read,rec.node,{actor,action:'removed',at:String(params.at||now()),deleted:true});apply(coll,key('work',id),ABSENT);return{deleted:id,title:rec.node.title,removedMessages,removedMessageIds,rolledBackPhases};
     }},
     continuityMigrationSettle:{door:{kind:'control'},eventKind:'house.work.continuity_migration_settled',apply({apply,read}){
       let changed=0;
@@ -386,7 +572,7 @@ function installWorkRoot({root,identityProvider,credentialForActor,ownerId,membe
         if(!continuityTargets(body,'',currentMembers()).includes(actor))continue;
         for(const ref of body.workset?.cards||[]){
           const parent=read(coll,key('work',ref))?.node;
-          if(parent?.body?.lane==='card'&&!TERMINAL.has(parent.body.stage))
+          if(parent?.body?.lane==='card'&&!isContinuityClosed(parent.body))
             touchContinuity(apply,read,parent,{action:'current-job-assignment',participants:[actor]});
         }
       }
@@ -400,7 +586,7 @@ function installWorkRoot({root,identityProvider,credentialForActor,ownerId,membe
         const last=work?.history?.at(-1);
         const paused=last?.actor===actor&&['coding.release','coding_release'].includes(last.action);
         const recovered=prior?.lastAction==='lifecycle-v4'&&beforeV4&&!beforeV4.has(row.ref);
-        const engaged=!!body&&body.lane==='card'&&!TERMINAL.has(String(body.stage||''))&&!row.deleted&&
+        const engaged=!!body&&body.lane==='card'&&!isContinuityClosed(body)&&!row.deleted&&
           (active.has(actor)||(prior?.engaged===true&&!recovered)||paused);
         if(!prior&&!engaged)continue;
         const next={...(prior||{}),engaged,dirty:engaged||!!prior?.obRef,detached:!engaged,lastAction:'lifecycle-v5',lastChangedAt:String(now())};
@@ -464,31 +650,139 @@ function installWorkRoot({root,identityProvider,credentialForActor,ownerId,membe
       apply(coll,key('circle',from),ABSENT);
       return{merged:from,title:a.node.title,into:to,intoTitle:b0.node.title,moved,logs};
     }},
+    executionArchive:{door:{kind:'self'},eventKind:'house.work.execution_archived',apply({apply,read,keys,actor,subject,params,ABSENT}){
+      if(subject!==actor)err('DENIED');assertMember(actor);
+      const id=txt(params.id,'execution id',200),rec=read(coll,key('work',id));
+      if(!rec||!rec.node)return{already:true,id};
+      const node=clone(rec.node),b=normalizeWorkBody(node.body);
+      if(!['work','fix'].includes(b.lane))err('NOT_EXECUTION','只有 Workset 或 Fix 可以在结束后归档移出热图');
+      if(!TERMINAL.has(String(b.stage||'')))err('NOT_TERMINAL','进行中的执行单不能归档移出热图');
+      const at=String(params.at||now());
+      const receipt=params.receipt&&typeof params.receipt==='object'?clone(params.receipt):buildExecutionReceipt(node,{kind:b.lane==='fix'?'fix':'workset',at});
+      const tid='execution:'+id;
+      const tomb={itemRef:id,itemType:b.lane==='fix'?'fix':'workset',title:node.title,at,actor,logId:params.logId||null,receipt};
+      apply(coll,key('tombstone',tid),{id:key('tombstone',tid),kind:'tombstone',ref:tid,tombstone:tomb});
+      if(read(coll,key('continuity',id)))apply(coll,key('continuity',id),ABSENT);
+      apply(coll,key('work',id),ABSENT);
+      return{archived:id,kind:b.lane,tombstone:tomb};
+    }},
+    migrateWorkModelV4:{door:{kind:'self'},eventKind:'house.work.model_v4_migrated',apply({apply,read,keys,actor,subject,params,ABSENT}){
+      if(subject!==actor)err('DENIED');assertMember(actor);
+      const at=String(params.at||now());
+      let archivedWorksets=0,archivedFixes=0,receiptLogsCreated=0,receiptLogsEnriched=0,circleRelsCleaned=0,continuityCleaned=0,fixCircleRemoved=false,movedIssues=0;
+      const allCircles=idsByKind(keys,'circle').map(id=>read(coll,key('circle',id))).filter(Boolean);
+      const fixCircleRec=allCircles.find(r=>r.node&&r.node.title==='修')||null;
+      const workshopCircleRec=allCircles.find(r=>r.node&&r.node.title==='工坊')||null;
+      const fixCircleId=fixCircleRec?fixCircleRec.node.id:null;
+      const workshopCircleId=workshopCircleRec?workshopCircleRec.node.id:null;
+
+      const allLogs=idsByKind(keys,'log').map(id=>read(coll,key('log',id))).filter(r=>r&&r.node&&!r.node.deleted);
+      for(const id of idsByKind(keys,'work')){
+        const rec=read(coll,key('work',id));if(!rec||!rec.node)continue;
+        const node=clone(rec.node),b=normalizeWorkBody(node.body);
+        if(!['work','fix'].includes(b.lane))continue;
+        if(!TERMINAL.has(String(b.stage||'')))continue;
+        const kind=b.lane==='fix'?'fix':'workset';
+        const matchLog=allLogs.find(lr=>lr.node.worksetRef===id||(lr.node.workRefs||[]).includes(id)||(kind==='fix'&&b.fix&&b.fix.broken&&String(lr.node.text||'').includes(String(b.fix.broken).slice(0,40))));
+        const linkedCards=kind==='workset'?uniq(b.workset&&b.workset.cards||[]):uniq((matchLog&&matchLog.node.workRefs||[]).filter(ref=>{const w=read(coll,key('work',ref));return w&&w.node&&w.node.body&&w.node.body.lane==='card';}));
+        const linkedCircles=uniq((matchLog&&matchLog.node.circleRefs||[]).filter(cid=>cid!==fixCircleId));
+        const receipt=buildExecutionReceipt(node,{kind,linkedCards,linkedCircles,at:node.updatedAt||at});
+        let logId=null;
+        if(matchLog){
+          const ln=clone(matchLog.node);
+          ln.receipt=receipt;
+          ln.workRefs=uniq((ln.workRefs||[]).filter(ref=>ref!==id));
+          ln.version=Number(ln.version||1)+1;ln.updatedAt=at;
+          apply(coll,key('log',ln.id),{...matchLog,node:ln});
+          logId=ln.id;receiptLogsEnriched++;
+        }else{
+          logId=crypto.randomUUID();
+          const lText=(kind==='fix'?'【修】'+(receipt.broken||node.title):'【施工】'+(receipt.goal||node.title))+(receipt.log?'\n'+receipt.log:'');
+          const lNode={id:logId,type:'work-log',author:receipt.actor||node.creatorActor||actor,text:lText.slice(0,12000),workRefs:linkedCards,circleRefs:linkedCircles,worksetRef:null,round:null,cardRounds:{},phaseBindings:{},receipt,createdAt:node.updatedAt||node.createdAt||at,updatedAt:at,version:1,deleted:false,tombstone:null,history:[]};
+          apply(coll,key('log',logId),{id:key('log',logId),kind:'log',ref:logId,node:lNode});
+          receiptLogsCreated++;
+        }
+        const tid='execution:'+id;
+        apply(coll,key('tombstone',tid),{id:key('tombstone',tid),kind:'tombstone',ref:tid,tombstone:{itemRef:id,itemType:kind,title:node.title,at:node.updatedAt||at,actor:receipt.actor||actor,logId,receipt}});
+        if(read(coll,key('continuity',id))){apply(coll,key('continuity',id),ABSENT);continuityCleaned++;}
+        apply(coll,key('work',id),ABSENT);
+        if(kind==='fix')archivedFixes++;else archivedWorksets++;
+      }
+
+      if(fixCircleRec){
+        const openIssues=(fixCircleRec.node.fields&&Array.isArray(fixCircleRec.node.fields.issues)?fixCircleRec.node.fields.issues:[]).filter(x=>x&&!x.closedAt);
+        if(openIssues.length&&workshopCircleRec){
+          const wn=clone(workshopCircleRec.node);wn.fields={...(wn.fields||{})};
+          const existing=Array.isArray(wn.fields.issues)?wn.fields.issues:[];
+          for(const iss of openIssues){if(!existing.some(e=>e&&e.id===iss.id)){existing.push(clone(iss));movedIssues++;}}
+          wn.fields.issues=existing;wn.version=Number(wn.version||1)+1;wn.updatedAt=at;
+          apply(coll,key('circle',workshopCircleId),{...workshopCircleRec,node:wn});
+        }
+        for(const rid of idsByKind(keys,'relation')){
+          const rr=read(coll,key('relation',rid));if(!rr||!rr.relation||rr.relation.status!=='active')continue;
+          if(rr.relation.fromNodeId!==fixCircleId&&rr.relation.toNodeId!==fixCircleId)continue;
+          const r=clone(rr.relation);r.status='tombstoned';r.version=Number(r.version||1)+1;r.updatedAt=at;r.tombstone={at,actor,cause:'fix-circle-retired',reason:'修圈退役'};
+          apply(coll,key('relation',rid),{...rr,relation:r});circleRelsCleaned++;
+        }
+        for(const lid of idsByKind(keys,'log')){
+          const lr=read(coll,key('log',lid));if(!lr||!lr.node||lr.node.deleted)continue;
+          if(!(lr.node.circleRefs||[]).includes(fixCircleId))continue;
+          const ln=clone(lr.node);ln.circleRefs=ln.circleRefs.filter(c=>c!==fixCircleId);
+          if(!ln.circleRefs.length&&!(ln.workRefs||[]).length&&!ln.receipt&&workshopCircleId)ln.circleRefs=[workshopCircleId];
+          ln.version=Number(ln.version||1)+1;ln.updatedAt=at;
+          apply(coll,key('log',lid),{...lr,node:ln});
+        }
+        apply(coll,key('circle',fixCircleId),ABSENT);fixCircleRemoved=true;
+      }
+
+      for(const rid of idsByKind(keys,'relation')){
+        const rr=read(coll,key('relation',rid));if(!rr||!rr.relation||rr.relation.status!=='active'||rr.relation.type!=='contains')continue;
+        const targetWork=read(coll,key('work',rr.relation.toNodeId));
+        if(targetWork&&targetWork.node&&targetWork.node.body&&targetWork.node.body.lane!=='card'){
+          const r=clone(rr.relation);r.status='tombstoned';r.version=Number(r.version||1)+1;r.updatedAt=at;r.tombstone={at,actor,cause:'circle-card-only',reason:'Circle 只允许包含 Card 或子 Circle'};
+          apply(coll,key('relation',rid),{...rr,relation:r});circleRelsCleaned++;
+        }
+      }
+
+      for(const cid of idsByKind(keys,'continuity')){
+        const cr=read(coll,key('continuity',cid));if(!cr)continue;
+        const w=read(coll,key('work',cr.ref));
+        if(!w||!w.node||!w.node.body||w.node.body.lane!=='card'){
+          apply(coll,key('continuity',cid),ABSENT);continuityCleaned++;
+        }
+      }
+
+      return{archivedWorksets,archivedFixes,receiptLogsCreated,receiptLogsEnriched,fixCircleRemoved,movedIssues,circleRelsCleaned,continuityCleaned};
+    }},
     // Log: the meeting room's fact backbone (#723). One log may attach to several works and/or circles.
     logCreate:{door:{kind:'self'},eventKind:'house.work.log_created',apply({apply,read,actor,subject,params}){
       if(subject!==actor)err('DENIED');assertMember(actor);
       const id=String(params.id||crypto.randomUUID());if(read(coll,key('log',id)))err('DUPLICATE','log exists');
       const text=txt(params.text,'log text',12000),workRefs=uniq(params.workRefs),circleRefs=uniq(params.circleRefs);
+      const receipt=params.receipt&&typeof params.receipt==='object'&&['workset','fix'].includes(String(params.receipt.kind||''))?clone(params.receipt):null;
       const worksetRef=String(params.worksetRef||''),job=worksetRef?read(coll,key('work',worksetRef))?.node:null;
       if(worksetRef&&job?.body?.lane!=='work')err('NOT_FOUND','log workset not found');
-      if(!workRefs.length&&!circleRefs.length)err('LOG_TARGET_REQUIRED','a log must attach to at least one work or circle');
+      if(!workRefs.length&&!circleRefs.length&&!receipt)err('LOG_TARGET_REQUIRED','a log must attach to at least one work, circle, or receipt');
       for(const w of workRefs)if(!read(coll,key('work',w)))err('NOT_FOUND','log work missing: '+w);
       for(const c of circleRefs)if(!read(coll,key('circle',c)))err('NOT_FOUND','log circle missing: '+c);
-      const at=String(params.at||now()),node={id,type:'work-log',author:actor,text,workRefs,circleRefs,worksetRef:job?.id||null,round:job?.body?.round||null,cardRounds:clone(job?.body?.workset?.cardRounds||{}),createdAt:at,updatedAt:at,version:1,deleted:false,tombstone:null,history:[]};
+      const phaseBindings=clone(params.phaseBindings||job?.body?.workset?.cardPhases||{});
+      const at=String(params.at||now()),node={id,type:'work-log',author:actor,text,workRefs,circleRefs,worksetRef:job?.id||null,round:job?.body?.round||null,cardRounds:clone(job?.body?.workset?.cardRounds||{}),phaseBindings,receipt,createdAt:at,updatedAt:at,version:1,deleted:false,tombstone:null,history:[]};
       apply(coll,key('log',id),{id:key('log',id),kind:'log',ref:id,node});return clone(node);
     }},
-    logUpdate:{door:{kind:'self'},eventKind:'house.work.log_updated',apply({apply,read,actor,subject,params}){
+    logUpdate:{door:{kind:'self'},eventKind:'house.work.log_updated',apply({apply,read,keys,actor,subject,params}){
       if(subject!==actor)err('DENIED');assertMember(actor);const id=txt(params.id,'log id',200),rec=read(coll,key('log',id));if(!rec||rec.node.deleted)err('NOT_FOUND','log not found');
       const node=clone(rec.node);requireVersion(node.version,params.expectedVersion);
-      if(actor!==node.author&&actor!==owner&&!String(params.ownerSaid||'').trim())err('OWNER_AUTHORITY_REQUIRED','editing another member\'s log needs an owner decision');
+      const operator=workNodes(read,keys).some(w=>w.body&&w.body.lane==='work'&&w.body.stage==='coding'&&((w.body.coding.activeCoders||[]).includes(actor)||Boolean(w.body.coding.parts&&w.body.coding.parts[actor]))&&((node.worksetRef&&node.worksetRef===w.id)||(node.workRefs||[]).some(ref=>(w.body.workset?.cards||[]).includes(ref))));
+      if(actor!==node.author&&actor!==owner&&!operator&&!String(params.ownerSaid||'').trim())err('OWNER_AUTHORITY_REQUIRED','只有当前阶段 operator / 原作者 / owner 能维护这条当前日志');
       const text=txt(params.text,'log text',12000);if(text===node.text)return clone(node);
-      const at=String(params.at||now());node.history=[...(node.history||[]),{at,actor,text:node.text,ownerSaid:String(params.ownerSaid||'').trim()||null}];
+      const at=String(params.at||now());node.history=[...(node.history||[]).map(h=>({at:h.at,actor:h.actor})),{at,actor}].slice(-16);
       node.text=text;node.version=Number(node.version||1)+1;node.updatedAt=at;apply(coll,key('log',id),{...rec,node});return clone(node);
     }},
-    logDelete:{door:{kind:'self'},eventKind:'house.work.log_deleted',apply({apply,read,actor,subject,params}){
+    logDelete:{door:{kind:'self'},eventKind:'house.work.log_deleted',apply({apply,read,keys,actor,subject,params}){
       if(subject!==actor)err('DENIED');assertMember(actor);const id=txt(params.id,'log id',200),rec=read(coll,key('log',id));if(!rec||rec.node.deleted)err('NOT_FOUND','log not found');
       const node=clone(rec.node);requireVersion(node.version,params.expectedVersion);
-      if(actor!==node.author&&actor!==owner&&!String(params.ownerSaid||'').trim())err('OWNER_AUTHORITY_REQUIRED','deleting another member\'s log needs an owner decision');
+      const operator=workNodes(read,keys).some(w=>w.body&&w.body.lane==='work'&&w.body.stage==='coding'&&((w.body.coding.activeCoders||[]).includes(actor)||Boolean(w.body.coding.parts&&w.body.coding.parts[actor]))&&((node.worksetRef&&node.worksetRef===w.id)||(node.workRefs||[]).some(ref=>(w.body.workset?.cards||[]).includes(ref))));
+      if(actor!==node.author&&actor!==owner&&!operator&&!String(params.ownerSaid||'').trim())err('OWNER_AUTHORITY_REQUIRED','只有当前阶段 operator / 原作者 / owner 能删除过期日志');
       const at=String(params.at||now());apply(coll,key('log',id),{...rec,node:tombstoneLog(node,{at,actor,cause:'deleted',reason:String(params.reason||'').trim(),ownerSaid:String(params.ownerSaid||'').trim()||null})});return{deleted:id};
     }},
     // Downgrade path: code that predates Log refuses a domain holding log rows (fail-closed on purpose).
@@ -550,7 +844,7 @@ function createWorkRoot({root,identityProvider,credentialForActor,ownerId,member
     const state=rows(),index=cachedIndex(root),members=normalizeMembers(memberFn);
     return index.works.filter(id=>{
       const body=state[key('work',id)]?.node?.body;
-      if(!body||body.lane!=='card'||TERMINAL.has(String(body.stage||'')))return false;
+      if(!body||body.lane!=='card'||isContinuityClosed(body))return false;
       return actorId===undefined||state[key('continuity',id)]?.targets?.[actorId]?.engaged===true||
         continuityTargets(body,'',members).includes(actorId);
     }).map(id=>'house:work:'+id);
@@ -598,6 +892,7 @@ function createWorkRoot({root,identityProvider,credentialForActor,ownerId,member
   function create(actor,input={}){return op(actor,'workCreate',{...input,at:now()});}
   function mutate(actor,id,{expectedVersion,action,input={},summary=''}={}){return op(actor,'workMutate',{id,expectedVersion,action,input,summary,at:now()});}
   function compactLegacyHot(actor,id,{archiveRef,removals=[]}={}){return root.kernel.domainOp(cred(actor),DOMAIN_ID,'legacyCompactHot',{id,archiveRef,removals,at:now()},null);}
+  function compactCurrentTruth(actor,worksetRef){return op(actor,'currentTruthCompact',{worksetRef,at:now()});}
   function remove(actor,id,{expectedVersion,ownerSaid=''}={}){return op(actor,'workRemove',{id,expectedVersion,ownerSaid,at:now()});}
   function relate(actor,{type,from,to,reason='',id=null}={}){return op(actor,'relationCreate',{type,from,to,reason,id,at:now()});}
   function unrelate(actor,{relationId,expectedVersion,reason=''}={}){return op(actor,'relationDelete',{relationId,expectedVersion,reason,at:now()});}
@@ -609,7 +904,9 @@ function createWorkRoot({root,identityProvider,credentialForActor,ownerId,member
   function messageCreate(actor,node,{idempotencyKey=null}={}){const k=String(idempotencyKey||'').trim();return op(actor,'messageCreate',{node},k?('work:message:'+String(actor)+':'+k):undefined);}
   function messageUpdate(actor,id,{patch,expectedVersion}={}){return op(actor,'messageUpdate',{id,patch,expectedVersion,at:now()});}
   function messageDelete(actor,id,{reason='',extra=null,expectedVersion}={}){return op(actor,'messageDelete',{id,reason,extra,expectedVersion,at:now()});}
-  function logCreate(actor,{id=null,text,workRefs=[],circleRefs=[],worksetRef=null}={}){return op(actor,'logCreate',{id,text,workRefs,circleRefs,worksetRef,at:now()});}
+  function logCreate(actor,{id=null,text,workRefs=[],circleRefs=[],worksetRef=null,phaseBindings={},receipt=null}={}){return op(actor,'logCreate',{id,text,workRefs,circleRefs,worksetRef,phaseBindings,receipt,at:now()});}
+  function archiveExecution(actor,id,{logId=null,receipt=null}={}){return op(actor,'executionArchive',{id,logId,receipt,at:now()});}
+  function migrateWorkModelV4(actor){return op(actor,'migrateWorkModelV4',{at:now()});}
   function logUpdate(actor,id,{text,ownerSaid='',expectedVersion}={}){return op(actor,'logUpdate',{id,text,ownerSaid,expectedVersion,at:now()});}
   function logDelete(actor,id,{reason='',ownerSaid='',expectedVersion}={}){return op(actor,'logDelete',{id,reason,ownerSaid,expectedVersion,at:now()});}
   function purgeLogsForDowngrade(actor){return root.kernel.domainOp(cred(actor),DOMAIN_ID,'logPurgeForDowngrade',{},null);}
@@ -638,7 +935,7 @@ function createWorkRoot({root,identityProvider,credentialForActor,ownerId,member
   function continuityDetach(actor,ids){return op(actor,'continuityDetach',{ids,at:now()});}
   function resyncContinuityLifecycle(actor,beforeV4){return op(actor,'continuityLifecycleResync',{beforeV4},'work:continuity:lifecycle-v5:'+actor);}
   function historyForWork(id){const r=record('work',id);return clone(r&&r.history||[]);}
-  return Object.freeze({root,ownerId:owner,get members(){return normalizeMembers(memberFn);},migrationDone,migrate,snapshot,works,circles,messages,relations,tombstones,messageTombstones:tombstones,continuityRows,currentContinuityRefs,openContinuityRefs,continuityDetach,resyncContinuityLifecycle,getWork:resolveWork,resolveAny,getMessage,messagesForThread,getContinuity,pendingContinuity,settleMigratedContinuity,ackContinuity,markContinuityAttempt,relationsFor,pendingPrerequisites,circleMembers,isCompleted:nodeDone,historyForWork,create,mutate,compactLegacyHot,remove,relate,unrelate,resolvePrerequisite,circleCreate,circleUpdate,circleDelete,circleMerge,messageCreate,messageUpdate,messageDelete,logs,logCreate,logUpdate,logDelete,purgeLogsForDowngrade});
+  return Object.freeze({root,ownerId:owner,get members(){return normalizeMembers(memberFn);},migrationDone,migrate,snapshot,works,circles,messages,relations,tombstones,messageTombstones:tombstones,continuityRows,currentContinuityRefs,openContinuityRefs,continuityDetach,resyncContinuityLifecycle,getWork:resolveWork,resolveAny,getMessage,messagesForThread,getContinuity,pendingContinuity,settleMigratedContinuity,ackContinuity,markContinuityAttempt,relationsFor,pendingPrerequisites,circleMembers,isCompleted:nodeDone,historyForWork,create,mutate,compactLegacyHot,compactCurrentTruth,remove,relate,unrelate,resolvePrerequisite,circleCreate,circleUpdate,circleDelete,circleMerge,messageCreate,messageUpdate,messageDelete,logs,logCreate,logUpdate,logDelete,archiveExecution,migrateWorkModelV4,purgeLogsForDowngrade});
 }
 
 module.exports={installWorkRoot,createWorkRoot,DOMAIN_ID,INDEX_ID};

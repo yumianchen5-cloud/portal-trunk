@@ -3,21 +3,25 @@
 const crypto=require('crypto');
 const fs=require('fs');
 const path=require('path');
-const {WORK_SCHEMA,CONTENT_KEYS,normalizeWorkBody,designSections}=require('./model');
+const {WORK_SCHEMA,CONTENT_KEYS,normalizeWorkBody,designSections,currentPhaseDesign,buildExecutionReceipt}=require('./model');
 const {WORK_DOMAIN_ID,WORK_TYPE_ID,assertGlobalClaimAvailable}=require('./engine');
 const {createWorkContextManager,PURPOSE_BY_ACTION}=require('./context');
 const {createSourceEvidence}=require('./source-evidence');
 const {carriedObligations}=require('./review-evidence');
 const {projectCanonicalWorkSource,projectWorkCandidates}=require('../runtime/work-source');
-const {archiveLogs}=require('./archive-logs');
 
-const STAGE_NAME={draft:'草稿',plan:'计划',design:'设计中',coding:'写代码',patch:'补丁评审',candidate:'候选',review:'审核',done:'已完成',dropped:'已放弃'};
+const STAGE_NAME={draft:'草稿',active:'进行中',coding:'写代码',candidate:'候选',review:'审核',done:'已结束',dropped:'已放弃'};
 const TERMINAL=new Set(['done','dropped']);
 const REL_TYPES=new Set(['blocks','syncs_with','depends_on','leads_to','derives_from']);
-const PROJECT_REL_TYPES=new Set(['leads_to','derives_from']);
-function stageLabel(body,stage=null){
+function stageLabel(body,stage=null,activeTag=null){
   const b=body||{},st=stage||b.stage;
   if(b.lane==='work'&&b.stage==='coding'&&b.workset&&b.workset.finishedAt&&!b.workset.submittedAt)return '施工已结束 · 未送审';
+  if(b.lane==='card'&&st==='active'){
+    if(activeTag==='coding')return '进行中 · 施工中';
+    if(activeTag==='finished')return '进行中 · 施工已结束未送审';
+    if(activeTag==='phase_passed')return '进行中 · 阶段结束';
+    return '进行中';
+  }
   return STAGE_NAME[st]||st;
 }
 
@@ -59,26 +63,6 @@ function createWorkNextAdapter({
 
   function isWork(n){return !!(n&&n.type==='work-plan'&&n.domain===WORK_DOMAIN_ID&&n.body&&n.body.schema===WORK_SCHEMA);}
   const workSnapshot=()=>workRoot.snapshot();
-  let legacyArchiveCache=null,legacyArchiveMtime=0;
-  function legacyArchive(){
-    if(!dataDir)return null;
-    const file=path.join(dataDir,'work-next-legacy-20261028.json');
-    let st;try{st=fs.statSync(file)}catch(_){return null}
-    if(legacyArchiveCache&&legacyArchiveMtime===Number(st.mtimeMs||0))return legacyArchiveCache;
-    try{
-      const raw=JSON.parse(fs.readFileSync(file,'utf8'));
-      legacyArchiveCache={file,works:new Map((raw.works||[]).map(x=>[String(x.id||''),x])),designs:new Map((raw.designCards||[]).map(x=>[String(x.id||''),x]))};
-      legacyArchiveMtime=Number(st.mtimeMs||0);return legacyArchiveCache;
-    }catch(_){return null}
-  }
-  function legacyRevisions(node){
-    const m=node&&node.body&&node.body.migration||{};
-    if(Array.isArray(m.revisions))return clone(m.revisions);
-    const ref=String(m.archiveRef||''),a=legacyArchive();
-    if(!a||!ref.startsWith(path.basename(a.file)+'#work:'+String(node.id)))return[];
-    const w=a.works.get(String(node.id)),rows=w&&w.fields&&w.fields.revisions;
-    return Array.isArray(rows)?clone(rows):[];
-  }
   function workNodes(store=workSnapshot()){return (store.nodes||[]).filter(isWork);}
   function resolve(ref,store=workSnapshot()){
     const q=String(ref||'').trim();if(!q)fail('NOT_FOUND','需要工作 id/标题');
@@ -128,12 +112,15 @@ function createWorkNextAdapter({
     const b=normalizeWorkBody(node.body),out=[],push=(who,kind,what,plain=null,extra={})=>out.push({who,kind,what,plain:plain||what,exclude:[],since:b.stageAt||node.updatedAt||null,...extra});
     const patch=currentPatch(b);
     if(b.lane==='fix'){if(b.stage==='coding')for(const id of b.coding.activeCoders||[])push(id,'coding','继续修');return out;}
-    // Draft means "worth keeping, not ready to build". Design means the intended result is clear enough for a Workset.
+    if(b.lane==='card'&&b.stage==='active'&&b.phase&&b.phase.status==='passed'&&!jobsOn(node,store).length)return out;
+    // Draft means "worth keeping, not ready to build". Active means the Card can continue work or start a Workset.
     if(b.lane==='card'&&!TERMINAL.has(b.stage)&&!(b.core&&(b.core.draft||b.core.confirmed)))push('any_ai','summary','补一句名片，方便整体视图识别这张 Card');
     if(b.stage==='draft')push('any_ai','design','整理目标 / 边界 / 验收，形成 Design');
-    else if(b.stage==='design')push('any_ai','work_start','按 Design 开施工');
-    else if(b.stage==='coding'){
-      if(b.lane==='work'&&b.workset&&b.workset.finishedAt&&!b.workset.submittedAt){
+    else if(b.lane==='card'&&b.stage==='active'){
+      if(!finalReviewOn(node,store)){const curD=currentPhaseDesign(b);push('any_ai',curD?'work_start':'design',curD?'按当前 Design 开施工':'先整理当前阶段目标 / 边界 / 验收，形成 Design');}
+    }else if(b.stage==='coding'){
+      if(false){}
+      else if(b.lane==='work'&&b.workset&&b.workset.finishedAt&&!b.workset.submittedAt){
         push(b.workset.finishedBy||'any_ai','review_submit','施工已结束；需要送审时提交 Final Review');
       }else{
       const rc=b.responsibility&&b.responsibility.coding||{pending:[],unclaimed:[]};
@@ -166,39 +153,6 @@ function createWorkNextAdapter({
     }else if(gate.future)return [];
     return out.map(t=>gate.due?{...t,what:'⏰ 复查到期 · '+t.what,dueResume:true,dueAt:b.waitUntil}:t);
   }
-  function contributionTimeline(node,store=workSnapshot()){
-    const b=normalizeWorkBody(node.body),out=[];
-    if(b.design)out.push({kind:'design',actor:b.design.author||null,at:b.design.at||null,version:b.design.version});
-    for(const rr of b.rounds||[])for(const actor of rr.coders||[])out.push({kind:'coding',actor,round:rr.round,at:rr.at||null});
-    for(const x of b.migration&&b.migration.contributionHistory||[])out.push(clone(x));
-    for(const e of store.events||[]){
-      if(!e||String(e.nodeId||'')!==String(node.id))continue;
-      const action=String(e.payload&&e.payload.action||e.eventType||'');if(!action.includes('handoff'))continue;
-      out.push({kind:'handoff',actor:e.actor||null,at:e.at||null,source:'canonical',summary:e.summary||'handoff'});
-    }
-    return out.filter(x=>x&&x.actor).sort((a,z)=>String(a.at||'').localeCompare(String(z.at||'')));
-  }
-  function historyContributions(node,store=workSnapshot()){
-    const b=normalizeWorkBody(node.body),out=[];
-    if(b.design)out.push({kind:'design',actor:b.design.author||null,at:b.design.at||null,summary:'当前 Design v'+String(b.design.version||'')});
-    const slot=(kind,rr,label,x)=>{if(!x||!x.status||x.status==='pending')return;out.push({kind,actor:x.executor||x.by||null,at:x.at||rr.at||null,summary:'第 '+rr.round+' 轮 '+label+' '+x.status+(x.note?'：'+x.note:'')});};
-    for(const rr of b.rounds||[]){
-      for(const [actor,part] of Object.entries(rr&&rr.coding||{}))if(part)out.push({kind:'coding',actor,at:part.at||rr.at||null,summary:'第 '+rr.round+' 轮交工：'+String(part.log||'')+(part.verification?'；验证：'+part.verification:'')});
-      slot('candidate',rr,'候选',rr&&rr.candidate);
-      if(rr&&rr.review){
-        slot('review',rr,'审核(all)',rr.review.all);slot('review',rr,'审核(code)',rr.review.code);
-        for(const [id,x] of Object.entries(rr.review.effect||{}))slot('review',rr,'试用('+nameOf(id)+')',x);
-      }
-    }
-    for(const [actor,part] of Object.entries(b.coding&&b.coding.parts||{}))if(part)out.push({kind:'coding',actor,at:part.at||null,summary:'当前第 '+b.round+' 轮交工：'+String(part.log||'')+(part.verification?'；验证：'+part.verification:'')});
-    for(const x of b.migration&&b.migration.contributionHistory||[])out.push(clone(x));
-    for(const e of store.events||[]){
-      if(!e||String(e.nodeId||'')!==String(node.id))continue;
-      const action=String(e.payload&&e.payload.action||e.eventType||'');if(!action.includes('handoff'))continue;
-      out.push({kind:'handoff',actor:e.actor||null,at:e.at||null,source:'canonical',summary:e.summary||'handoff'});
-    }
-    return out.filter(x=>x&&x.actor).sort((a,z)=>String(a.at||'').localeCompare(String(z.at||'')));
-  }
   function participation(body){
     const b=normalizeWorkBody(body||{schema:WORK_SCHEMA,stage:'draft'}),coding=b.coding||{},r=b.responsibility||{coding:{pending:[],unclaimed:[]},design:null,patch:null};
     const pending=(r.coding&&r.coding.pending||[]).map(x=>({to:x.to,file:x.file,from:x.from||null,at:x.at||null,note:x.note||''}));
@@ -206,152 +160,257 @@ function createWorkNextAdapter({
     return {round:Number(b.round||0),activeCoders:clone(coding.activeCoders||[]),fileLocks:clone(coding.fileClaims||{}),responsibility:{coding:{pending,unclaimed},design:clone(r.design||null),patch:clone(r.patch||null)},pending:[]};
   }
   function artifactRows(node,store=workSnapshot(),relView=null){
-    const b=normalizeWorkBody(node.body),legacy=clone(b.migration&&b.migration.legacyArtifacts||[]),out=[...legacy];
-    let version=Math.max(0,...legacy.map(a=>Number(a&&a.version||0)));
-    for(const rr of b.rounds||[]){
-      if(!rr||rr.closedBy!=='pass'||!rr.core)continue;version++;
-      const refs=clone(rr.resourceRefs||[]);if(!refs.some(r=>r&&r.kind==='artifact'&&r.scope==='meeting'&&r.id===node.id))refs.push({kind:'artifact',scope:'meeting',id:node.id});
-      out.push({workRef:node.id,rootRef:node.rootId||node.id,kind:'work-result',version,current:true,createdAt:rr.at||node.updatedAt,cardKind:rr.core.cardKind,core:clone(rr.core),coreHistory:[],resourceRefs:refs,circles:((relView||relationView(node,store)).circles||[]).map(x=>x.ref),designRef:rr.designVersion?'house:work:'+node.id+':design:v'+rr.designVersion:null,resultRef:'house:work:'+node.id+':round:'+rr.round,authorityEffects:[],schemaEffects:[],capabilityEffects:[],provenance:{workRef:node.id,source:'work-next-round'}});
+    const b=normalizeWorkBody(node.body),out=[];
+    let version=0;
+    for(const rec of b.phaseReceipts||[]){
+      if(!rec||!rec.phaseId||!rec.core)continue;version++;
+      const refs=clone(rec.resourceRefs||[]);if(!refs.some(r=>r&&r.kind==='artifact'&&r.scope==='meeting'&&r.id===node.id))refs.push({kind:'artifact',scope:'meeting',id:node.id});
+      out.push({workRef:node.id,rootRef:node.rootId||node.id,kind:'work-result',version,current:false,createdAt:rec.at||node.updatedAt,cardKind:rec.core.cardKind,core:clone(rec.core),coreHistory:[],resourceRefs:refs,circles:((relView||relationView(node,store)).circles||[]).map(x=>x.ref),designRef:rec.designVersion?'house:work:'+node.id+':phase:'+rec.phaseId+':design:v'+rec.designVersion:null,resultRef:'house:work:'+node.id+':phase:'+rec.phaseId,authorityEffects:[],schemaEffects:[],capabilityEffects:[],provenance:{workRef:node.id,source:'work-phase-receipt',phaseId:rec.phaseId,worksetRef:rec.worksetRef||null}});
     }
-    if(out.length){for(const a of out)a.current=false;out[out.length-1].current=true;}return out;
+    if(out.length)out[out.length-1].current=true;return out;
   }
-  function compat(node,store=workSnapshot()){
+  function activeFixesForCard(cardId,store){
+    return workNodes(store).filter(n=>isFix(n)&&!TERMINAL.has(n.body.stage)).filter(n=>{
+      const fx=n.body.fix||{};
+      return (Array.isArray(fx.linkedCards)&&fx.linkedCards.includes(cardId))||(n.body.resourceRefs||[]).some(r=>r&&r.scope==='card'&&r.id===cardId);
+    }).map(n=>({ref:n.id,title:n.title,broken:n.body.fix&&n.body.fix.broken||'',actor:(n.body.coding.activeCoders||[])[0]||n.creatorActor||null,startedAt:n.createdAt}));
+  }
+  function activeFixesForCircle(circleId,memberCardIds,store){
+    const cardSet=memberCardIds instanceof Set?memberCardIds:new Set(memberCardIds||[]);
+    return workNodes(store).filter(n=>isFix(n)&&!TERMINAL.has(n.body.stage)).filter(n=>{
+      const fx=n.body.fix||{};
+      return (Array.isArray(fx.linkedCircles)&&fx.linkedCircles.includes(circleId))||(Array.isArray(fx.linkedCards)&&fx.linkedCards.some(cid=>cardSet.has(cid)));
+    }).map(n=>({ref:n.id,title:n.title,broken:n.body.fix&&n.body.fix.broken||'',linkedCards:clone((n.body.fix&&n.body.fix.linkedCards)||[]),linkedCircles:clone((n.body.fix&&n.body.fix.linkedCircles)||[]),actor:(n.body.coding.activeCoders||[])[0]||n.creatorActor||null,startedAt:n.createdAt}));
+  }
+  function cardReceipts(cardId,store){
+    return liveLogs(store).filter(l=>l.receipt&&((l.workRefs||[]).includes(cardId)||(l.receipt.cards||[]).includes(cardId)||(l.receipt.linkedCards||[]).includes(cardId))).map(l=>({logId:l.id,at:l.createdAt,actor:l.author,text:l.text,receipt:clone(l.receipt)})).sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')));
+  }
+  function cardView(node,store=workSnapshot()){
     const b=normalizeWorkBody(node.body),c=b.core||{},rel=relationView(node,store),pend=pendingPrereqs(node,store),fp=rel.prerequisites&&rel.prerequisites[0];
     let waitFor=null;
-    if(fp){const t=(store.nodes||[]).find(x=>x&&x.id===fp.ref);waitFor={id:fp.ref,title:t&&t.title||fp.title,stage:isWork(t)?t.body.stage:null,stageName:isWork(t)?STAGE_NAME[t.body.stage]:(t?'旧工作':'已删除')};}
-    const projected=workStatusOn(node,store),finalReview=finalReviewOn(node,store),stage=b.stage;
-    const codingParts=clone(b.coding.parts||{}),latestPart=Object.values(codingParts).sort((a,z)=>String(a&&a.at||'').localeCompare(String(z&&z.at||''))).at(-1)||null;
-    const item={
-      id:node.id,version:node.version,title:node.title,lane:b.lane,job:clone(b.workset),closedBy:clone(b.closedBy),jobs:jobsOn(node,store).map(w=>({ref:w.id,title:w.title,stage:w.body.stage,stageName:stageLabel(w.body),coders:clone(w.body.coding.roundCoders||[])})),doing:doingOn(node,store),stage,stageName:projected?.stageName||stageLabel(b,stage),fix:b.fix?clone(b.fix):null,
-      size:null,content:{},cardKind:c.confirmed&&c.confirmed.cardKind||c.draft&&c.draft.cardKind||null,
-      cardCore:clone(c.confirmed||null),coreDraft:clone(c.draft||null),coreDraftStale:!!c.stale,coreHistory:clone(c.history||[]),coreBackfillHistory:[],artifacts:artifactRows(node,store,rel),
-      design:b.design?{...clone(b.design),updatedAt:b.design.at||null,sections:designSections(b.design)}:null,
-      contract:b.lane==='card'?contractOf(b):null,finalReview,
-      round:b.round||0,coder:(b.coding.activeCoders||[])[0]||null,activeCoders:clone(b.coding.activeCoders),roundCoders:clone(b.coding.roundCoders),coders:clone(b.coding.roundCoders),
-      fileLocks:clone(b.coding.fileClaims),codingParts,coding:latestPart?{...clone(latestPart),finishedAt:latestPart.at||null}:null,
-      candidate:clone(b.candidate),review:clone(b.review),skips:clone(b.skips),patches:(b.patches||[]).map(p=>({...clone(p),id:p.n,at:p.proposedAt,splitTo:p.splitRequest&&p.splitRequest.derivedWorkId||null})),
-      splitFrom:clone(b.migration&&b.migration.splitFrom||null),splitTo:(b.patches||[]).filter(p=>p.splitRequest&&p.splitRequest.derivedWorkId).map(p=>({id:p.splitRequest.derivedWorkId,n:p.n})),
+    if(fp){const t=(store.nodes||[]).find(x=>x&&x.id===fp.ref);const tp=isWork(t)?cardState(t,store):null;waitFor={id:fp.ref,title:t&&t.title||fp.title,stage:tp?tp.stage:null,stageName:tp?tp.stageName:(t?'旧工作':'已删除')};}
+    const st=cardState(node,store);
+    const cardTurns=turns(node,store);
+    if(st.attention&&st.attention.ownerDecision&&!cardTurns.some(t=>t.who===owner&&t.kind==='owner_decision')){
+      cardTurns.unshift({who:owner,kind:'owner_decision',what:'需要你做真实取舍：'+(st.attention.ownerDecision.note||'请确认方向'),plain:st.attention.ownerDecision.note||'需要你做真实取舍',exclude:[],since:st.attention.ownerDecision.at||node.updatedAt,worksetRef:st.attention.ownerDecision.worksetRef});
+    }
+    return {
+      id:node.id,version:node.version,title:node.title,lane:'card',
+      state:st.state,stage:st.stage,activeTag:st.activeTag,stageName:st.stageName,
+      attention:st.attention,currentExecution:st.currentExecution,activeFixes:st.activeFixes,
+      finalReview:st.finalReview,
+      jobs:jobsOn(node,store).map(w=>({ref:w.id,title:w.title,stage:w.body.stage,stageName:stageLabel(w.body),coders:clone(w.body.coding.roundCoders||[])})),
+      doing:doingOn(node,store),
+      circle:(rel.circles||[])[0]||null,circles:rel.circles||[],
+      closedBy:clone(b.closedBy),
+      cardKind:c.confirmed&&c.confirmed.cardKind||c.draft&&c.draft.cardKind||null,
+      cardCore:clone(c.confirmed||null),coreDraft:clone(c.draft||null),coreDraftStale:!!c.stale,
+      artifacts:artifactRows(node,store,rel),phase:clone(b.phase),phaseReceipts:clone(b.phaseReceipts||[]),
+      executionReceipts:cardReceipts(node.id,store),
+      design:(d=>d?{...clone(d),updatedAt:d.at||null,sections:designSections(d)}:null)(currentPhaseDesign(b)),
+      contract:contractOf(b),
+      round:b.round||0,
       waitNote:b.waitNote||null,waitUntil:b.waitUntil||null,waitForActor:b.waitForActor||null,
       waitTime:waitState(b,{prereqBlocked:pend.length>0,hasPrereq:(rel.prerequisites||[]).length>0,prereqBroken:pend.some(x=>x.state==='broken'||x.state==='dropped')}),waitFor,waitAlert:null,
       relations:rel,prerequisitesPending:pend,prereqAlerts:[],constraintAlerts:[],
       ownerSaid:(b.ownerDecisions||[]).filter(x=>x&&x.ownerSaid).map(x=>({text:x.ownerSaid,recordedBy:x.executor,action:x.action,at:x.at})),
       relatedChanges:relatedChangesFor(node,store),
-      rounds:clone(b.rounds),revisions:clone(b.migration&&b.migration.revisions||[]),
+      stageAt:b.stageAt||node.updatedAt,createdBy:node.creatorActor||null,createdAt:node.createdAt,updatedAt:node.updatedAt,
+      participants:participants(node),turns:cardTurns
+    };
+  }
+  function executionView(node,store=workSnapshot()){
+    const b=normalizeWorkBody(node.body);
+    const byId=new Map(workNodes(store).map(n=>[n.id,n]));
+    const codingParts=clone(b.coding.parts||{}),latestPart=Object.values(codingParts).sort((a,z)=>String(a&&a.at||'').localeCompare(String(z&&z.at||''))).at(-1)||null;
+    const attachedCards=(b.workset&&b.workset.cards||[]).map(cid=>{const cn=byId.get(cid);const st=cn?cardState(cn,store):null;return{ref:cid,title:cn?cn.title:'#'+short(cid),stage:st?st.stage:null,stageName:st?st.stageName:''};});
+    return {
+      id:node.id,version:node.version,title:node.title,lane:'work',
+      stage:b.stage,stageName:stageLabel(b,b.stage),
+      goal:b.workset&&b.workset.goal||'',reason:b.workset&&b.workset.reason||'',
+      cards:attachedCards,areas:clone(b.workset&&b.workset.areas||[]),
+      job:clone(b.workset),
+      round:b.round||1,
+      coder:(b.coding.activeCoders||[])[0]||null,activeCoders:clone(b.coding.activeCoders),roundCoders:clone(b.coding.roundCoders),coders:clone(b.coding.roundCoders),
+      fileLocks:clone(b.coding.fileClaims),resourceRefs:clone(b.resourceRefs||[]),
+      codingParts,coding:latestPart?{...clone(latestPart),finishedAt:latestPart.at||null}:null,
+      candidate:clone(b.candidate),review:clone(b.review),
+      waitNote:b.waitNote||null,waitUntil:b.waitUntil||null,waitForActor:b.waitForActor||null,
+      waitTime:waitState(b,{}),
       stageAt:b.stageAt||node.updatedAt,createdBy:node.creatorActor||null,createdAt:node.createdAt,updatedAt:node.updatedAt,
       currentParticipation:participation(b),
-      contributionTimeline:contributionTimeline(node,store),contextProjection:{contract:'work-next-context.v1',stage:b.stage,round:b.round},
       participants:participants(node),turns:turns(node,store)
     };
-    return item;
+  }
+  function fixView(node,store=workSnapshot()){
+    const b=normalizeWorkBody(node.body);
+    return {
+      id:node.id,version:node.version,title:node.title,lane:'fix',
+      stage:b.stage,stageName:stageLabel(b,b.stage),
+      fix:b.fix?clone(b.fix):null,broken:b.fix&&b.fix.broken||'',evidence:b.fix&&b.fix.evidence||'',
+      activeCoders:clone(b.coding.activeCoders),fileLocks:clone(b.coding.fileClaims),resourceRefs:clone(b.resourceRefs||[]),
+      stageAt:b.stageAt||node.updatedAt,createdBy:node.creatorActor||null,createdAt:node.createdAt,updatedAt:node.updatedAt,
+      turns:turns(node,store)
+    };
+  }
+  function compat(node,store=workSnapshot()){
+    const b=normalizeWorkBody(node.body);
+    if(b.lane==='card')return cardView(node,store);
+    if(b.lane==='work')return executionView(node,store);
+    return fixView(node,store);
   }
   function contractOf(b){
-    const d=b.design||{};
+    const d=currentPhaseDesign(b)||{};
     return {goal:d.goal||'',keep:Array.isArray(d.keep)?d.keep:[],done:Array.isArray(d.done)?d.done:[],version:d.version||null};
   }
   function workStatusOn(node,store){
     const jobs=jobsOn(node,store);
-    const review=jobs.find(w=>['review','candidate'].includes(w.body.stage)&&(w.body.workset.cardsDone||[]).includes(node.id));
-    if(review)return{ref:review.id,stage:review.body.stage,stageName:stageLabel(review.body)};
-    const finished=jobs.find(w=>w.body.stage==='coding'&&w.body.workset&&w.body.workset.finishedAt&&!w.body.workset.submittedAt&&(w.body.workset.cardsDone||[]).includes(node.id));
-    if(finished)return{ref:finished.id,stage:'coding',stageName:stageLabel(finished.body)};
+    const review=jobs.find(w=>['review','candidate'].includes(w.body.stage)&&(w.body.workset.phaseTargets||[]).includes(node.id));
+    if(review)return{ref:review.id,kind:review.body.stage,stage:review.body.stage,stageName:stageLabel(review.body)};
+    const finished=jobs.find(w=>w.body.stage==='coding'&&w.body.workset&&w.body.workset.finishedAt&&!w.body.workset.submittedAt&&(w.body.workset.phaseTargets||[]).includes(node.id));
+    if(finished)return{ref:finished.id,kind:'finished',stage:'coding',stageName:stageLabel(finished.body)};
     const active=jobs.find(w=>w.body.stage==='coding'&&!(w.body.workset&&w.body.workset.finishedAt));
-    if(active)return{ref:active.id,stage:'coding',stageName:stageLabel(active.body)};
+    if(active)return{ref:active.id,kind:'coding',stage:'coding',stageName:stageLabel(active.body)};
     return null;
   }
   function finalReviewOn(node,store){
     const x=workStatusOn(node,store);
     return x&&['review','candidate'].includes(x.stage)?x:null;
   }
+  function cardState(node,store=workSnapshot()){
+    const b=normalizeWorkBody(node.body);
+    if(b.lane!=='card')return{state:TERMINAL.has(b.stage)?'history':b.stage,stage:b.stage,activeTag:null,stageName:stageLabel(b,b.stage),attention:null,currentExecution:null,activeFixes:[],finalReview:null};
+    if(b.stage==='draft')return{state:'draft',stage:'draft',activeTag:null,stageName:'草稿',attention:null,currentExecution:null,activeFixes:[],finalReview:null};
+    if(TERMINAL.has(b.stage))return{state:'history',stage:b.stage,activeTag:null,stageName:b.stage==='done'?'已完成':'已放弃',attention:null,currentExecution:null,activeFixes:[],finalReview:null};
+    const jobs=jobsOn(node,store);
+    const byId=new Map(workNodes(store).map(n=>[n.id,n]));
+    const activeFixes=activeFixesForCard(node.id,store);
+    const buildExecSummary=w=>{
+      if(!w)return null;
+      const otherCards=(w.body.workset&&w.body.workset.cards||[]).filter(cid=>cid!==node.id).map(cid=>({ref:cid,title:(byId.get(cid)&&byId.get(cid).title)||'#'+short(cid)}));
+      const coders=uniq(w.body.stage==='coding'?(w.body.coding.activeCoders||[]):((w.body.coding.roundCoders||[]).length?w.body.coding.roundCoders:(w.body.coding.activeCoders||[])));
+      return{ref:w.id,title:w.title,stage:w.body.stage,stageName:stageLabel(w.body),goal:w.body.workset&&w.body.workset.goal||'',coders,otherCards,files:Object.keys(w.body.coding&&w.body.coding.fileClaims||{}),finishedAt:w.body.workset&&w.body.workset.finishedAt||null,submittedAt:w.body.workset&&w.body.workset.submittedAt||null,updatedAt:w.updatedAt};
+    };
+    const reviewJob=jobs.find(w=>w.body.stage==='review'&&(w.body.workset.phaseTargets||[]).includes(node.id));
+    if(reviewJob){
+      const fr={ref:reviewJob.id,stage:'review',stageName:'待审核'};
+      return{state:'review',stage:'review',activeTag:null,stageName:'待审核',attention:null,currentExecution:buildExecSummary(reviewJob),activeFixes,finalReview:fr};
+    }
+    const candJob=jobs.find(w=>w.body.stage==='candidate');
+    const attention=candJob?{ownerDecision:{worksetRef:candJob.id,title:candJob.title,note:(candJob.body.workset&&candJob.body.workset.escalated&&candJob.body.workset.escalated.note)||(candJob.body.candidate&&candJob.body.candidate.note)||'需要你做产品取舍',by:candJob.body.workset&&candJob.body.workset.escalated&&candJob.body.workset.escalated.by||null,at:candJob.body.workset&&candJob.body.workset.escalated&&candJob.body.workset.escalated.at||candJob.updatedAt}}:null;
+    const finishedJob=jobs.find(w=>w.body.stage==='coding'&&w.body.workset&&w.body.workset.finishedAt&&!w.body.workset.submittedAt&&(w.body.workset.phaseTargets||[]).includes(node.id));
+    if(finishedJob)return{state:'active',stage:'active',activeTag:'finished',stageName:stageLabel(b,'active','finished'),attention,currentExecution:buildExecSummary(finishedJob),activeFixes,finalReview:null};
+    const codingJob=jobs.find(w=>w.body.stage==='coding'&&!(w.body.workset&&w.body.workset.finishedAt));
+    if(codingJob)return{state:'active',stage:'active',activeTag:'coding',stageName:stageLabel(b,'active','coding'),attention,currentExecution:buildExecSummary(codingJob),activeFixes,finalReview:null};
+    if(candJob)return{state:'active',stage:'active',activeTag:'ready',stageName:'进行中 · 等你决定',attention,currentExecution:buildExecSummary(candJob),activeFixes,finalReview:null};
+    if(b.phase&&b.phase.status==='passed')return{state:'active',stage:'active',activeTag:'phase_passed',stageName:stageLabel(b,'active','phase_passed'),attention:null,currentExecution:null,activeFixes,finalReview:null};
+    return{state:'active',stage:'active',activeTag:'ready',stageName:stageLabel(b,'active','ready'),attention:null,currentExecution:null,activeFixes,finalReview:null};
+  }
+  const cardStageProjection=cardState;
   const isFix=n=>!!(n&&n.body&&n.body.lane==='fix');
   const isJob=n=>!!(n&&n.body&&n.body.lane==='work');
   function jobsOn(node,store=workSnapshot()){
     if(!isWork(node)||isJob(node)||isFix(node))return [];
     return workNodes(store).filter(w=>{
       if(!isJob(w)||TERMINAL.has(w.body.stage))return false;
-      const scope=w.body.stage==='coding'?w.body.workset.cards:w.body.workset.cardsDone;
-      return (scope||[]).includes(node.id);
+      return (w.body.workset.cards||[]).includes(node.id);
     });
   }
   function doingOn(node,store=workSnapshot()){return uniq([...(node.body.coding.activeCoders||[]),...jobsOn(node,store).flatMap(w=>w.body.stage==='coding'?(w.body.coding.activeCoders||[]):(w.body.coding.roundCoders||[]))]);}
-  // Cards only by default. A fix is a piece of work, not a card: it shows up where work is done, not where cards are listed.
-  function list({includeTerminal=true,includeFix=false}={}){
-    const store=workSnapshot();return workNodes(store).filter(n=>(includeFix||!isFix(n))&&(includeTerminal||!TERMINAL.has(n.body.stage))).map(n=>compat(n,store)).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
+  function cards({state=null,includeTerminal=true}={}){
+    const store=workSnapshot();
+    let rows=workNodes(store).filter(n=>n.body.lane==='card'&&(includeTerminal||!TERMINAL.has(n.body.stage))).map(n=>cardView(n,store));
+    if(state){
+      const st=String(state).toLowerCase();
+      if(st==='history')rows=rows.filter(r=>r.state==='history');
+      else if(['active','review','draft'].includes(st))rows=rows.filter(r=>r.state===st);
+    }
+    return rows.sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
   }
-  function get(ref){const store=workSnapshot(),node=resolve(ref,store),it=compat(node,store);if(!(it.revisions||[]).length)it.revisions=legacyRevisions(node);it.timeline=timeline({workIds:[node.id]},store);it.workset=worksetFor(node,store);return it;}
-  // Timeline = cross-card logs + each round's coding log + applied patches, all read from the one snapshot.
+  function activeExecutions(){
+    const store=workSnapshot();
+    return workNodes(store).filter(n=>isJob(n)&&!TERMINAL.has(n.body.stage)).map(n=>executionView(n,store)).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
+  }
+  function activeFixes(){
+    const store=workSnapshot();
+    return workNodes(store).filter(n=>isFix(n)&&!TERMINAL.has(n.body.stage)).map(n=>fixView(n,store)).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
+  }
+  function execution(ref){
+    const store=workSnapshot();
+    try{
+      const node=resolve(ref,store);
+      if(isJob(node)){const ex=executionView(node,store);ex.timeline=timeline({workIds:[node.id,...(node.body.workset&&node.body.workset.cards||[])]},store);return ex;}
+      if(isFix(node)){const fx=fixView(node,store);fx.timeline=timeline({workIds:[node.id]},store);return fx;}
+    }catch(_){}
+    const q=String(ref||'').trim();
+    const tomb=(store.tombstones||[]).find(t=>t&&['workset','fix'].includes(t.itemType)&&(t.itemRef===q||String(t.itemRef||'').startsWith(q)));
+    if(tomb){
+      const r=tomb.receipt||{};
+      const byId=new Map(workNodes(store).map(n=>[n.id,n]));
+      const cardIds=r.cards||r.linkedCards||[];
+      return{id:tomb.itemRef,title:tomb.title||r.title||('#'+short(tomb.itemRef)),lane:tomb.itemType==='fix'?'fix':'work',archived:true,stage:'done',stageName:'已归档',goal:r.goal||r.broken||'',cards:cardIds.map(cid=>({ref:cid,title:(byId.get(cid)&&byId.get(cid).title)||'#'+short(cid)})),areas:r.areas||[],coders:r.actors||(r.actor?[r.actor]:[]),resourceRefs:(r.touchedResources||[]).map(p=>({kind:'file',id:p})),fileLocks:{},coding:{log:r.log||'',verification:r.verification||'',finishedAt:r.finishedAt||tomb.at},review:r.reviewVerdict?{mode:'all',all:{status:r.reviewVerdict,by:r.reviewer,at:r.finishedAt||tomb.at}}:null,receipt:clone(r),logId:tomb.logId||null,updatedAt:tomb.at};
+    }
+    fail('NOT_FOUND','没有这个执行现场');
+  }
+  function overview(){
+    const store=workSnapshot();
+    const allCards=cards({includeTerminal:false});
+    const waitingOwner=allCards.filter(c=>Boolean(c.attention&&c.attention.ownerDecision)||c.turns.some(t=>t.who===owner&&t.step!=='wait_known'));
+    const activeCards=allCards.filter(c=>c.state==='review'||c.activeTag==='coding'||c.activeTag==='finished'||Boolean(c.attention&&c.attention.ownerDecision)||(c.activeTag!=='phase_passed'&&c.waitTime&&c.waitTime.active));
+    return{waitingOwner,activeCards,circles:circles()};
+  }
+  function list({includeTerminal=true,includeFix=false}={}){
+    // Card-only by default; Workset/Fix never mix into Card list.
+    const out=cards({includeTerminal});
+    if(includeFix)return out.concat(activeFixes());
+    return out;
+  }
+  function card(ref){const store=workSnapshot(),node=resolve(ref,store);if(node.body.lane!=='card')fail('NOT_A_CARD','这不是主卡');const it=cardView(node,store);it.timeline=timeline({workIds:[node.id]},store);it.workset=worksetFor(node,store);return it;}
+  function get(ref){const store=workSnapshot(),node=resolve(ref,store),it=compat(node,store);it.timeline=timeline({workIds:isJob(node)?[node.id,...(node.body.workset&&node.body.workset.cards||[])]:[node.id]},store);if(node.body.lane==='card')it.workset=worksetFor(node,store);return it;}
+  // Timeline = current-phase facts only. Historical prose is not a normal reader.
   function workTimelineRows(node){
     const b=normalizeWorkBody(node.body),out=[];
-    const add=(parts,round)=>{for(const [actor,p] of Object.entries(parts||{}))if(p&&p.log)out.push({kind:'coding',at:p.at||null,actor,workRefs:[node.id],round:round||null,text:p.log,verification:p.verification||''});};
-    for(const rr of b.rounds||[])add(rr&&rr.coding,rr&&rr.round);
-    add(b.coding.parts,b.round);
-    for(const p of b.patches||[])if(p&&['applied','pass'].includes(p.status))out.push({kind:'patch',at:p.appliedAt||p.passedAt||p.proposedAt||null,actor:p.author||null,workRefs:[node.id],round:null,text:'补丁 #'+p.n+'：'+String(p.reason||'')});
+    for(const [actor,p] of Object.entries(b.coding&&b.coding.parts||{}))if(p&&p.log)out.push({kind:'coding',at:p.at||null,actor,workRefs:[node.id],round:b.round||null,text:p.log,verification:p.verification||''});
     return out;
   }
   function liveLogs(store){return (store.logs||[]).filter(l=>l&&!l.deleted);}
+  function phaseBindingFor(node){const b=normalizeWorkBody(node.body),d=currentPhaseDesign(b);return b.lane==='card'&&b.phase?{phaseId:Number(b.phase.id),designVersion:d?Number(d.version||0)||null:null}:null;}
+  function logCurrentForCard(log,card){
+    const cur=phaseBindingFor(card);if(!cur)return true;if(card.body.phase&&card.body.phase.status!=='active')return false;
+    const bound=log.phaseBindings&&log.phaseBindings[card.id];
+    if(bound)return Number(bound.phaseId)===cur.phaseId;
+    if(log.worksetRef){
+      const w=workNodes().find(x=>x.id===log.worksetRef&&isJob(x)),snap=w&&w.body.workset&&w.body.workset.cardPhases&&w.body.workset.cardPhases[card.id];
+      if(snap)return Number(snap.phaseId)===cur.phaseId;
+      if(w&&!TERMINAL.has(w.body.stage))return true; // legacy in-flight Workset during migration
+    }
+    return false;
+  }
   function worksetFor(node,store){
-    const phases=isJob(node)?[node]:workNodes(store).filter(w=>isJob(w)&&(w.body.workset?.cards||[]).includes(node.id));
-    return phases.map(w=>({ref:w.id,title:w.title,stage:w.body.stage,stageName:stageLabel(w.body),
-      areas:clone(w.body.workset?.areas||[]),cards:clone(w.body.workset?.cards||[]),closedCards:clone(w.body.workset?.cardsDone||[])}));
+    const cur=phaseBindingFor(node);
+    const phases=isJob(node)?[node]:workNodes(store).filter(w=>isJob(w)&&(w.body.workset?.cards||[]).includes(node.id)).filter(w=>{
+      if(!cur)return !TERMINAL.has(w.body.stage);if(node.body.phase&&node.body.phase.status!=='active')return false;
+      const snap=w.body.workset?.cardPhases?.[node.id];
+      return snap?Number(snap.phaseId)===cur.phaseId:!TERMINAL.has(w.body.stage);
+    });
+    return phases.map(w=>({ref:w.id,title:w.title,stage:w.body.stage,stageName:stageLabel(w.body),areas:clone(w.body.workset?.areas||[]),cards:clone(w.body.workset?.cards||[]),phaseTargets:clone(w.body.workset?.phaseTargets||[]),cardPhases:clone(w.body.workset?.cardPhases||{})}));
   }
   function timeline({workIds=[],circleId=null,limit=30}={},store=workSnapshot()){
     const ids=new Set(workIds),byId=new Map(workNodes(store).map(n=>[n.id,n])),rows=[];
     for(const id of ids){const n=byId.get(id);if(n)rows.push(...workTimelineRows(n));}
-    for(const l of liveLogs(store))if((l.workRefs||[]).some(x=>ids.has(x))||(circleId&&(l.circleRefs||[]).includes(circleId)))
-      rows.push({kind:'log',id:l.id,version:l.version,at:l.createdAt,updatedAt:l.updatedAt,actor:l.author,workRefs:clone(l.workRefs||[]),circleRefs:clone(l.circleRefs||[]),worksetRef:l.worksetRef||null,round:l.round||null,cardRounds:clone(l.cardRounds||{}),text:l.text,edited:(l.history||[]).length>0});
-    if(workLogDir)for(const a of archiveLogs(workLogDir,[...byId.keys()]))if(a.workRefs.some(x=>ids.has(x)))
-      rows.push({kind:'archive',id:a.file,at:a.at,actor:null,workRefs:a.workRefs,text:a.title+'\n'+a.excerpt+(a.truncated?'…':'')+'\n（全文：'+a.path+'）',path:a.path});
-    return rows.map(r=>({...r,works:(r.workRefs||[]).map(id=>({id,title:byId.has(id)?byId.get(id).title:null}))}))
-      .sort((a,z)=>String(z.at||'').localeCompare(String(a.at||''))).slice(0,limit);
-  }
-  function projectProjections(store=workSnapshot()){
-    const cards=workNodes(store).filter(n=>n.body.lane==='card'&&n.body.stage!=='dropped');
-    const byId=new Map(cards.map(n=>[n.id,n])),parent=new Map(cards.map(n=>[n.id,n.id]));
-    const root=id=>{let r=parent.get(id);while(r&&r!==parent.get(r)){parent.set(id,parent.get(r));r=parent.get(r);}return r||id;};
-    const union=(a,b)=>{if(!byId.has(a)||!byId.has(b))return;const ra=root(a),rb=root(b);if(ra!==rb)parent.set(rb,ra);};
-    for(const rel of store.relations||[])if(rel&&PROJECT_REL_TYPES.has(rel.type)&&rel.status==='active')union(rel.fromNodeId,rel.toNodeId);
-    const groups=new Map();for(const n of cards){const r=root(n.id);if(!groups.has(r))groups.set(r,[]);groups.get(r).push(n);}
-    const all=store.nodes||[],nodeById=new Map(all.filter(Boolean).map(n=>[n.id,n]));
-    const view=nodes=>{
-      const ids=new Set(nodes.map(n=>n.id)),ordered=[...nodes].sort((a,b)=>String(a.createdAt||'').localeCompare(String(b.createdAt||''))||String(a.id).localeCompare(String(b.id)));
-      const anchor=ordered[0],circleRefs=uniq(nodes.flatMap(n=>(relationView(n,store).circles||[]).map(c=>c.ref)));
-      const circles=circleRefs.map(id=>{const c=nodeById.get(id);return c&&c.type==='circle'?{ref:c.id,title:c.title}:null;}).filter(Boolean);
-      const jobs=workNodes(store).filter(w=>isJob(w)&&(w.body.workset?.cards||[]).some(id=>ids.has(id)));
-      const activeJobs=jobs.filter(w=>!TERMINAL.has(w.body.stage));
-      const recentJobs=jobs.filter(w=>TERMINAL.has(w.body.stage)).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))).slice(0,3);
-      const blockers=nodes.filter(n=>!TERMINAL.has(n.body.stage)).flatMap(n=>{
-        const ps=pendingPrereqs(n,store),rv=relationView(n,store),ws=waitState(n.body,{prereqBlocked:ps.length>0,hasPrereq:(rv.prerequisites||[]).length>0,prereqBroken:ps.some(x=>['broken','dropped'].includes(x.state))});
-        return ws.active||ps.length?[{ref:n.id,title:n.title,reason:n.body.waitNote||ps.map(p=>p.title||p.ref).join('、'),until:n.body.waitUntil}]:[];
-      });
-      const group=rows=>rows.map(n=>{const projected=workStatusOn(n,store),stage=n.body.stage;return{ref:n.id,title:n.title,stage,stageName:projected?.stageName||stageLabel(n.body,stage),round:n.body.round||0,activeCoders:doingOn(n,store)};});
-      const active=group(nodes.filter(n=>!TERMINAL.has(n.body.stage)&&n.body.stage!=='draft'));
-      const drafts=group(nodes.filter(n=>n.body.stage==='draft'));
-      const finished=group(nodes.filter(n=>n.body.stage==='done'));
-      const broad=nodes.find(n=>['governance','foundation'].includes(((n.body.core&&(n.body.core.confirmed||n.body.core.draft))||{}).cardKind))||nodes.find(n=>!TERMINAL.has(n.body.stage))||anchor;
-      const title=nodes.length===1?nodes[0].title:broad.title+' 等 '+nodes.length+' 项';
-      const goal=contractOf(broad.body).goal||nodes.map(n=>contractOf(n.body).goal).find(Boolean)||'';
-      const recent=timeline({workIds:nodes.map(n=>n.id),limit:20},store);
-      const changed=[...new Map(nodes.flatMap(n=>relatedChangesFor(n,store)).map(x=>[x.ref,x])).values()];
-      let next='已收口';
-      const finishedUnsubmitted=activeJobs.find(w=>w.body.workset&&w.body.workset.finishedAt&&!w.body.workset.submittedAt);
-      if(blockers.length)next='先解除真实 blocker：'+blockers[0].title;
-      else if(finishedUnsubmitted)next='施工已结束：'+finishedUnsubmitted.title+'；需要终审时 review_submit';
-      else if(changed.length)next='相关工作已变化，先重新核对：'+changed[0].title;
-      else if(activeJobs.length)next='继续当前 Workset：'+activeJobs[0].title;
-      else if(nodes.some(n=>finalReviewOn(n,store)||n.body.stage==='review'))next='完成整卡 Review';
-      else if(nodes.some(n=>['design','plan'].includes(n.body.stage)))next='从现行 Design 开施工';
-      else if(drafts.length)next='决定哪些 Draft 现在值得推进';
-      return{id:'project:'+anchor.id,title,goal,next,circles,cards:group(nodes),active,finished,drafts,blockers,changed,worksets:group(activeJobs),recentWorksets:group(recentJobs),recent,updatedAt:[...nodes,...jobs].map(n=>n.updatedAt||'').sort().at(-1)||null};
-    };
-    return [...groups.values()].map(view).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
-  }
-  function projectContext(node,store,_rel){
-    const refs=isJob(node)?new Set(node.body.workset?.cards||[]):new Set([node.id]);
-    return projectProjections(store).filter(p=>(p.cards||[]).some(c=>refs.has(c.ref)));
+    for(const l of liveLogs(store)){
+      if(l.receipt)continue;
+      const matched=[...(l.workRefs||[])].filter(x=>ids.has(x));
+      if(matched.length&&!matched.some(id=>{const card=byId.get(id);return card&&logCurrentForCard(l,card);})&&!isJob(byId.get(matched[0])))continue;
+      if(!matched.length&&!(circleId&&(l.circleRefs||[]).includes(circleId)))continue;
+      rows.push({kind:'log',id:l.id,version:l.version,at:l.updatedAt||l.createdAt,updatedAt:l.updatedAt,actor:l.author,workRefs:clone(l.workRefs||[]),circleRefs:clone(l.circleRefs||[]),worksetRef:l.worksetRef||null,round:l.round||null,phaseBindings:clone(l.phaseBindings||{}),text:l.text,edited:(l.history||[]).length>0});
+    }
+    return rows.map(r=>({...r,works:(r.workRefs||[]).map(id=>({id,title:byId.has(id)?byId.get(id).title:null}))})).sort((a,z)=>String(z.at||'').localeCompare(String(a.at||''))).slice(0,limit);
   }
   function turnIsFor(t,actor){return t.who===actor||(t.who==='any_ai'&&memberSet().has(String(actor))&&!((t.exclude||[]).includes(actor)));}
   // Mine = addressed to me by name. Open = anyone could take it; that is not "my turn" (#797b75ce).
-  function turnsFor(actor,{scope='all'}={}){const rows=[];for(const item of list({includeTerminal:false,includeFix:true}))for(const t of item.turns){if(!turnIsFor(t,actor))continue;const mine=t.who===actor;if(scope==='mine'&&!mine)continue;if(scope==='open'&&mine)continue;rows.push({item,turn:t,mine});}return rows;}
-  function codingFor(actor){return list({includeTerminal:false,includeFix:true}).filter(x=>x.stage==='coding'&&(x.activeCoders||[]).includes(actor)&&!(x.waitTime&&x.waitTime.active));}
+  function turnsFor(actor,{scope='all'}={}){const rows=[];const all=[...cards({includeTerminal:false}),...activeExecutions(),...activeFixes()];for(const item of all)for(const t of item.turns||[]){if(!turnIsFor(t,actor))continue;const mine=t.who===actor;if(scope==='mine'&&!mine)continue;if(scope==='open'&&mine)continue;rows.push({item,turn:t,mine});}return rows;}
+  function codingFor(actor){return [...activeExecutions(),...activeFixes()].filter(x=>x.stage==='coding'&&(x.activeCoders||[]).includes(actor)&&!(x.waitTime&&x.waitTime.active));}
   function canWrite(actor){return codingFor(actor).some(x=>Object.values(x.fileLocks||{}).includes(actor));}
   function worksetAuthorizes(actor,ref,store=workSnapshot()){
     const id=String(ref||'');
@@ -419,13 +478,9 @@ function createWorkNextAdapter({
   }
   function relatedChangesFor(node,store=workSnapshot()){
     if(!node||!isWork(node)||isJob(node)||isFix(node))return[];
-    const prior=workNodes(store).filter(w=>isJob(w)&&w.body.stage==='done'&&w.body.review&&w.body.review.all&&w.body.review.all.status==='pass'&&(w.body.workset?.cardsDone||[]).includes(node.id))
-      .sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')))[0];
+    const receipts=normalizeWorkBody(node.body).phaseReceipts||[],prior=[...receipts].sort((a,b)=>Number(b.phaseId||0)-Number(a.phaseId||0))[0];
     if(!prior)return[];
-    const reviewEvidence=prior.body.review&&prior.body.review.all&&prior.body.review.all.evidence;
-    const snapshot=reviewEvidence&&reviewEvidence.evidenceSnapshot;
-    const rows=(snapshot&&snapshot.evidenceCatalog||[]).filter(e=>e&&e.kind==='dependency'&&e.ref&&e.hash);
-    const rels=store.relations||[],out=[],seen=new Set();
+    const rows=(prior.dependencyEvidence||[]).filter(e=>e&&e.ref&&e.hash),rels=store.relations||[],out=[],seen=new Set();
     const relationIdOf=e=>String(e.ref||'').replace(/^review-dependency:/,'');
     const otherEnd=r=>String(r.fromNodeId)===String(node.id)?r.toNodeId:String(r.toNodeId)===String(node.id)?r.fromNodeId:null;
     for(const e of rows){
@@ -460,13 +515,13 @@ function createWorkNextAdapter({
       if(fallback)rows.push({ref:'work:'+target.id+':legacy:doneWhen',workRef:target.id,designVersion:null,clauseIndex:null,text:fallback});
       return rows;
     }
-    const version=Number(d.version||0)||0,done=Array.isArray(d.done)?d.done:[];
-    if(done.length)done.forEach((clause,i)=>rows.push({ref:'work:'+target.id+':design:v'+version+':done:'+(i+1),workRef:target.id,designVersion:version,clauseIndex:i+1,text:String(clause)}));
-    else rows.push({ref:'work:'+target.id+':design:v'+version+':legacy',workRef:target.id,designVersion:version,clauseIndex:null,text:'Legacy current Design must be satisfied as a whole'});
+    const version=Number(d.version||0)||0,phaseId=Number(target.body&&target.body.phase&&target.body.phase.id||0)||null,done=Array.isArray(d.done)?d.done:[];
+    if(done.length)done.forEach((clause,i)=>rows.push({ref:'work:'+target.id+':phase:'+String(phaseId||'legacy')+':design:v'+version+':done:'+(i+1),workRef:target.id,phaseId,designVersion:version,clauseIndex:i+1,text:String(clause)}));
+    else rows.push({ref:'work:'+target.id+':phase:'+String(phaseId||'legacy')+':design:v'+version+':legacy',workRef:target.id,phaseId,designVersion:version,clauseIndex:null,text:'Current Design must be satisfied as a whole'});
     return rows;
   }
   function sameRequirements(a,b){
-    const key=xs=>JSON.stringify((xs||[]).map(r=>({ref:r.ref,workRef:r.workRef,designVersion:r.designVersion==null?null:Number(r.designVersion),clauseIndex:r.clauseIndex==null?null:Number(r.clauseIndex),text:String(r.text||'')})));
+    const key=xs=>JSON.stringify((xs||[]).map(r=>({ref:r.ref,workRef:r.workRef,phaseId:r.phaseId==null?null:Number(r.phaseId),designVersion:r.designVersion==null?null:Number(r.designVersion),clauseIndex:r.clauseIndex==null?null:Number(r.clauseIndex),text:String(r.text||'')})));
     return key(a)===key(b);
   }
   function requirementRows(node,store=workSnapshot()){
@@ -480,8 +535,8 @@ function createWorkNextAdapter({
     }else rows.push(...cardRequirementRows(node));
     return rows;
   }
-  function reviewEvidenceContext(actor,node,store=workSnapshot(),deps=null){
-    const d=deps||dependencyState(actor,node,store),requirements=requirementRows(node,store),catalog=sources.catalog(actor,node),hash=v=>crypto.createHash('sha256').update(String(v)).digest('hex');
+  function reviewEvidenceContext(actor,node,store=workSnapshot(),deps=null,sourceStatus=null){
+    const d=deps||dependencyState(actor,node,store),requirements=requirementRows(node,store),catalog=sources.catalog(actor,node,sourceStatus),hash=v=>crypto.createHash('sha256').update(String(v)).digest('hex');
     for(const r of requirements)catalog.push({ref:'contract:'+r.ref,kind:'contract',observationKind:'contract',freshness:'resolved',hash:hash(r.text),scope:[r.workRef],note:r.text});
     for(const row of d.rows||[])if(row&&row.source){
       catalog.push({ref:row.source.ref,kind:'dependency',observationKind:'dependency',freshness:row.satisfied?'resolved':'absent',hash:row.source.digest||null,scope:[row.target],note:row.relationType});
@@ -530,21 +585,20 @@ function createWorkNextAdapter({
     }
     if(mode==='review'&&sourceStatus&&!sourceStatus.ready){receipt=null;receiptStatus='blocked_until_required_sources_read';}
     const it=compat(node,store),b=node.body,c=b.core||{},patch=currentPatch(b);
-    if(mode==='full'&&!(it.revisions||[]).length)it.revisions=legacyRevisions(node);
     return{
       mode,completeness:env.completeness,id:node.id,title:node.title,workRef:node.id,workVersion:node.version,job:clone(b.workset||null),item:mode==='full'?it:undefined,
       current:{stage:it.stage,stageName:it.stageName,round:b.round,waitNote:b.waitNote,waitUntil:b.waitUntil,waitTime:it.waitTime,participation:it.currentParticipation},
-      content:['full','history'].includes(mode)?clone(b.content):undefined,contract:it.contract,finalReview:it.finalReview,design:clone(b.design),core:clone(c.draft||c.confirmed),coreDraftStale:!!c.stale,currentPatch:clone(patch),
-      codingContext:mode==='coding'?{activeCoders:clone(b.coding.activeCoders||[]),fileLocks:clone(b.coding.fileClaims||{}),parts:clone(b.coding.parts||{}),responsibility:participation(b).responsibility}:undefined,
+      content:['full','history'].includes(mode)?clone(b.content):undefined,contract:it.contract,finalReview:it.finalReview,design:clone(currentPhaseDesign(b)),core:clone(c.draft||c.confirmed),coreDraftStale:!!c.stale,currentPatch:clone(patch),
+      codingContext:mode==='coding'?{activeCoders:clone(b.coding.activeCoders||[]),fileLocks:clone(b.coding.fileClaims||{}),parts:clone(b.coding.parts||{}),responsibility:participation(b).responsibility,latestRound:clone((b.rounds||[]).slice(-1)[0]||null),carriedObligations:carriedObligations(b)}:undefined,
       relations:it.relations,relatedChanges:it.relatedChanges,
-      project:['summary','coding','design','handoff','review'].includes(mode)?projectContext(node,store,it.relations):undefined,
+      project:undefined,
       timeline:['summary','coding','handoff','review'].includes(mode)?timeline({
         workIds:isJob(node)?[node.id,...(b.workset?.cards||[])]:[node.id],limit:mode==='summary'?5:25
       },store):undefined,
       workset:['summary','coding','handoff','review'].includes(mode)?worksetFor(node,store):undefined,
       authority:env.authority,omitted:env.omitted,sourceLocators:env.sourceLocators,
-      reviewContext:mode==='review'?{round:b.round,coding:clone(b.coding.parts),candidate:clone(b.candidate),review:clone(b.review),latestRound:clone((b.rounds||[]).slice(-1)[0]||null),resourceRefs:clone(b.resourceRefs),requiredSources:sourceStatus.sources,reviewDependencies:deps.rows,requirements:requirementRows(node,store),evidenceCatalog:reviewEvidenceContext(actor,node,store,deps).evidenceCatalog,carriedObligations:carriedObligations(b),logicScope:legacyCoreBackfill?{historicalCoreBackfill:true,currentWorkOnly:true}:{mustReevaluateFullCausalChain:true,incrementalEvidenceOnlyReducesRepeatedReads:true}}:undefined,
-      history:mode==='history'?(()=>{const contributions=historyContributions(node,store),legacy=legacyRevisions(node);return{contributions,total:contributions.length,hasMore:false,legacyRevisions:legacy,legacyArchiveRef:b.migration&&b.migration.archiveRef||null};})():undefined,
+      reviewContext:mode==='review'?{round:b.round,coding:clone(b.coding.parts),candidate:clone(b.candidate),review:clone(b.review),latestRound:clone((b.rounds||[]).slice(-1)[0]||null),resourceRefs:clone(b.resourceRefs),requiredSources:sourceStatus.sources,reviewDependencies:deps.rows,requirements:requirementRows(node,store),evidenceCatalog:reviewEvidenceContext(actor,node,store,deps,sourceStatus).evidenceCatalog,carriedObligations:carriedObligations(b),logicScope:legacyCoreBackfill?{historicalCoreBackfill:true,currentWorkOnly:true}:{mustReevaluateFullCausalChain:true,incrementalEvidenceOnlyReducesRepeatedReads:true}}:undefined,
+      history:mode==='history'?{phaseReceipts:clone(b.phaseReceipts||[]),total:(b.phaseReceipts||[]).length,hasMore:false}:undefined,
       readObligations:mode==='review'?[...deps.rows.filter(x=>!x.satisfied).map(x=>({kind:'review_dependency',required:true,satisfied:false,locator:x.locator,ref:x.target})),...(sourceStatus.missing||[]).map(x=>({kind:x.kind||'review_source',required:true,satisfied:false,locator:x.locator||x.path,ref:x.path}))]:env.readObligations,
       reviewSourcesReady:sourceStatus?sourceStatus.ready:undefined,reviewDependenciesReady:deps.ready,
       receipt,receiptStatus
@@ -562,7 +616,7 @@ function createWorkNextAdapter({
     return context.assertFresh({actor,node,purpose:p});
   }
   function designRead(actor,ref){
-    const node=resolve(ref),d=node.body.design;if(!d)fail('NOT_FOUND','当前没有 Design');
+    const node=resolve(ref),d=currentPhaseDesign(node.body);if(!d)fail('NOT_FOUND','当前阶段还没有 Design');
     const read=context.read({actor,node,purpose:'design'});
     return{id:node.id,title:node.title,resourceVersion:node.version,designVersion:d.version,design:clone(d),sections:designSections(d),receipt:read.receipt};
   }
@@ -588,17 +642,22 @@ function createWorkNextAdapter({
     const actual=contractOf(node.body);
     if(actor===owner)context.read({actor,node,purpose:'design'});
     const r=doMut(actor,node.id,'design.write',{goal:goal??actual.goal,keep:keep??actual.keep,done:done??actual.done,humanFlow,aiSpec,title,reason,viaWorkset},expectedVersion);
-    const jobs=jobsOn(node).filter(w=>['review','candidate'].includes(w.body.stage)&&(w.body.workset?.cardsDone||[]).includes(node.id));
-    for(const job of jobs){
-      const author=(job.body.coding.roundCoders||[])[0];
-      if(actor!==owner&&actor!==author&&!job.body.coding.roundCoders.includes(actor))continue;
-      doMut(actor,job.id,'work.withdraw',{reason:'正式卡的目标或验收已更新'},job.version);
+    const updatedPhase=r.item&&r.item.phase?{phaseId:Number(r.item.phase.id),designVersion:Number(r.item.design&&r.item.design.version||0)||null}:null;
+    const latestJobs=jobsOn(resolve(node.id));
+    for(const job of latestJobs){
+      if(job.body.stage==='coding'&&updatedPhase){
+        doMut(actor,job.id,'work.sync_design',{cardPhases:{[node.id]:updatedPhase}},job.version);
+      }else if(['review','candidate'].includes(job.body.stage)){
+        doMut(actor,job.id,'work.withdraw',{reason:'正式卡的设计已更新，当前审核作废并退回 Active 按新设计重做',byDesignUpdate:true,...(updatedPhase?{cardPhases:{[node.id]:updatedPhase}}:{})},job.version);
+      }
     }
-    return r;
+    return {item:get(node.id)};
   }
-  function roundOpen(actor,ref,{reason,expectedVersion}={}){
-    return doMut(actor,ref,'round.open',{reason},expectedVersion);
+  function cardFinish(actor,ref,{reason,expectedVersion}={}){
+    const store=workSnapshot(),node=resolve(ref,store);if(jobsOn(node,store).some(w=>!TERMINAL.has(w.body.stage)))fail('CARD_WORK_IN_PROGRESS','还有施工未收口');
+    return doMut(actor,ref,'card.finish',{reason},expectedVersion);
   }
+  function cardReopen(actor,ref,{reason,expectedVersion}={}){return doMut(actor,ref,'card.reopen',{reason},expectedVersion);}
   function codingClaim(actor,ref,{files=[],expectedVersion,ownerSaid}={}){
     const {store,node}=versionNode(ref);
     if(node.body.lane==='card')fail('WORKSET_REQUIRED','Card 不是施工单位；从 Design 用 work_start 开 Workset');
@@ -698,13 +757,14 @@ function createWorkNextAdapter({
     const cards=uniq(refs).map(r=>resolve(r,store));
     for(const n of cards){
       if(isJob(n)||isFix(n))fail('NOT_A_CARD','#'+short(n.id)+' 不是卡');
-      if(TERMINAL.has(n.body.stage))fail('CARD_ENDED','#'+short(n.id)+' 已结束，需要继续时在原卡开下一轮');
-      if(n.body.stage==='draft'||!n.body.design)fail('CARD_DESIGN_REQUIRED','#'+short(n.id)+' 还没有可施工的 Design');
-      if(['candidate','review'].includes(n.body.stage)||finalReviewOn(n,store))fail('CARD_IN_REVIEW','#'+short(n.id)+' 已在最终审核');
+      if(TERMINAL.has(n.body.stage))fail('CARD_ENDED','#'+short(n.id)+' 已结束，需要继续时 card_reopen 原卡');
+      if(n.body.stage==='draft'||!currentPhaseDesign(n.body))fail('CARD_DESIGN_REQUIRED','#'+short(n.id)+' 还没有可施工的 Design');
+      if(finalReviewOn(n,store))fail('CARD_IN_REVIEW','#'+short(n.id)+' 正在最终审核，Review 期间不可发起新施工');
     }
     return cards;
   }
   function memberRounds(nodes){return Object.fromEntries(nodes.map(n=>[n.id,Math.max(1,n.body.round||0)]));}
+  function memberPhases(nodes){return Object.fromEntries(nodes.map(n=>{const d=currentPhaseDesign(n.body);return[n.id,{phaseId:Number(n.body.phase&&n.body.phase.id||n.body.round||1),designVersion:d?Number(d.version||0)||null:null}];}));}
   function workStart(actor,{goal,cards=[],areas=[],files=[],title='',reason=''}={}){
     const what=text(goal,2000);if(!what)fail('WORK_GOAL_REQUIRED','开工要写清实际目标');
     const store=workSnapshot(),nodes=workCards(cards,store),actualAreas=uniq(areas);
@@ -713,11 +773,12 @@ function createWorkNextAdapter({
     assertGlobalClaimAvailable({nodes:workNodes(store).concat([{id:'__new__',body:{schema:WORK_SCHEMA,stage:'coding',coding:{fileClaims:{}}}}])},'__new__',normalized);
     const surface=impact(actor,{cards:nodes.map(n=>n.id),files:normalized},store),id=crypto.randomUUID();
     workRoot.create(actor,{id,stage:'coding',lane:'work',title:text(title,200)||('施工：'+[...what.replace(/\s+/g,' ')].slice(0,40).join('')),
-      workset:{goal:what,reason:text(reason,4000),cards:nodes.map(n=>n.id),areas:actualAreas,cardRounds:memberRounds(nodes)}});
+      workset:{goal:what,reason:text(reason,4000),cards:nodes.map(n=>n.id),areas:actualAreas,cardRounds:memberRounds(nodes),cardPhases:memberPhases(nodes),phaseTargets:[]}});
     const node=resolve(id);context.read({actor,node,purpose:'coding'});
     sources.captureBaseline(node.id,1,normalized);
     return {...doMut(actor,id,'coding.claim',{files:normalized},node.version),impact:surface};
   }
+  function currentTruthGc(actor,ref){const node=myJob(actor,ref);const gc=workRoot.compactCurrentTruth(actor,node.id);const v4=workRoot.migrateWorkModelV4(actor);return{...gc,...v4};}
   function workScope(actor,ref,{cards=[],areas,files=[],reason,expectedVersion}={}){
     const store=workSnapshot(),node=myJob(actor,ref);
     if(!node.body.coding.activeCoders.includes(actor))fail('CODER_REQUIRED','当前施工者才能扩范围');
@@ -725,21 +786,45 @@ function createWorkNextAdapter({
     if(!why)fail('REASON_REQUIRED','写一句为什么纳入这些范围');
     assertGlobalClaimAvailable(store,node.id,normalized);
     sources.captureBaseline(node.id,Number(node.body.round||1),normalized);
-    const result=doMut(actor,node.id,'work.scope',{cards:nodes.map(n=>n.id),cardRounds:memberRounds(nodes),...(areas===undefined?{}:{areas}),files:normalized},expectedVersion);
-    logWrite(actor,{workRef:node.id,text:'更新施工范围：'+why});
+    const result=doMut(actor,node.id,'work.scope',{cards:nodes.map(n=>n.id),cardRounds:memberRounds(nodes),cardPhases:memberPhases(nodes),...(areas===undefined?{}:{areas}),files:normalized},expectedVersion);
     return {...result,impact:impact(actor,{cards:result.item.job.cards,files:normalized})};
   }
-  function workFinish(actor,ref,{log,verification,forOwner='',cardsDone=[],expectedVersion}={}){
+  function workFinish(actor,ref,{log,verification,forOwner='',phaseTargets=[],expectedVersion}={}){
     const node=myJob(actor,ref),b=node.body,body=text(log,12000),proof=text(verification,12000);
     if(b.stage!=='coding'||!b.coding.activeCoders.includes(actor))fail('CODER_REQUIRED','只有当前施工者能结束施工');
     if(b.coding.activeCoders.some(id=>id!==actor)||b.responsibility.coding.pending.length)fail('WORK_IN_PROGRESS','还有施工者或明示交接未收尾');
     if(!body||!proof)fail('CODING_EVIDENCE_REQUIRED','结束施工需要日志和验证');
-    const store=workSnapshot(),doneNodes=uniq(cardsDone).map(r=>resolve(r,store)),done=doneNodes.map(n=>n.id);
+    const store=workSnapshot(),doneNodes=uniq(phaseTargets).map(r=>resolve(r,store)),done=doneNodes.map(n=>n.id);
     for(const target of doneNodes)if(!b.workset.cards.includes(target.id))fail('CARD_NOT_IN_WORK','#'+short(target.id)+' 不在本轮施工里');
     const flags=[...ownerFlags((b.resourceRefs||[]).filter(r=>r?.kind==='file').map(r=>r.id)),...(text(forOwner,2000)?['施工者说明：'+text(forOwner,2000)]:[])];
-    sources.sealRound(node.id,Number(b.round||1));
-    const result=doMut(actor,node.id,'work.finish',{log:body,verification:proof,forOwner:flags,cardsDone:done},expectedVersion??node.version);
-    const written=logWrite(actor,{workRef:node.id,text:body+'\n验证：'+proof+(done.length?'\n施工结束，认为这轮已完成：'+done.map(id=>'#'+short(id)).join('、'):'')});
+    const scopeFiles=uniq((b.resourceRefs||[]).filter(r=>r&&r.kind==='file'&&r.scope==='filesystem'&&r.id&&!String(r.id).endsWith('/')).map(r=>r.id));
+    sources.sealRound(node.id,Number(b.round||1),{scopePaths:scopeFiles});
+    const result=doMut(actor,node.id,'work.finish',{log:body,verification:proof,forOwner:flags,phaseTargets:done,cardPhases:memberPhases(doneNodes)},expectedVersion??node.version);
+    const logText=body+'\n验证：'+proof+(done.length?'\n施工结束，提交当前阶段验收：'+done.map(id=>'#'+short(id)).join('、'):'');
+    const existingLog=workRoot.logs().filter(l=>!l.deleted&&l.worksetRef===node.id).sort((a,b)=>String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||'')))[0]||null;
+    let written;
+    if(existingLog){
+      const updated=logUpdate(actor,existingLog.id,{text:logText,expectedVersion:existingLog.version});
+      const byId=new Map(workNodes(store).map(n=>[n.id,n]));
+      const ids=uniq([node.id,...(b.workset.cards||[])]);
+      written={log:updated,targets:ids.map(x=>'#'+short(x)+' '+((byId.get(x)||{}).title||''))};
+    }else{
+      written=logWrite(actor,{workRef:node.id,text:logText});
+    }
+    if(scopeFiles.length){
+      const latestStore=workSnapshot(),scopeSet=new Set(scopeFiles);
+      for(const other of workNodes(latestStore)){
+        if(!isJob(other)||other.id===node.id||other.body.stage!=='review')continue;
+        const otherFiles=(other.body.resourceRefs||[]).filter(r=>r&&r.kind==='file'&&r.scope==='filesystem'&&r.id).map(r=>r.id);
+        const hit=otherFiles.filter(p=>scopeSet.has(p));
+        if(hit.length)sources.recordExternalChanges(other.id,Number(other.body.round||1),hit,{sourceRef:node.id,reason:'work_finish'});
+      }
+    }
+    if(result.item&&result.item.stage==='done'){
+      const finishedNode=resolve(node.id);
+      const receipt=buildExecutionReceipt(finishedNode,{kind:'workset',linkedCards:b.workset.cards||[],log:body,verification:proof,at:now()});
+      workRoot.archiveExecution(actor,node.id,{logId:written.log&&written.log.id||null,receipt});
+    }
     return {...result,log:written.log,targets:written.targets,forOwner:flags};
   }
 
@@ -748,8 +833,8 @@ function createWorkNextAdapter({
     if(!isJob(node))fail('NOT_A_JOB','只有 Workset 能送审');
     if(b.stage!=='coding'||!b.workset.finishedAt)fail('WORK_NOT_FINISHED','先结束这一轮施工');
     const touchedFilesystem=(b.resourceRefs||[]).some(r=>r&&r.kind==='file'&&r.scope==='filesystem');
-    if(!b.workset.cardsDone.length&&!touchedFilesystem)fail('NO_REVIEW_SCOPE','这次既没有整卡完成，也没有实际文件施工，不需要送 Final Review');
-    const doneNodes=b.workset.cardsDone.map(id=>resolve(id,store));
+    if(!b.workset.phaseTargets.length&&!touchedFilesystem)fail('NO_REVIEW_SCOPE','这次既没有阶段验收目标，也没有实际文件施工，不需要送 Final Review');
+    const doneNodes=b.workset.phaseTargets.map(id=>resolve(id,store));
     for(const target of doneNodes){
       if(!b.workset.cards.includes(target.id))fail('CARD_NOT_IN_WORK','#'+short(target.id)+' 不在本轮施工里');
       if(TERMINAL.has(target.body.stage)||['candidate','review'].includes(target.body.stage)||target.body.coding.activeCoders.length)
@@ -758,41 +843,68 @@ function createWorkNextAdapter({
       if(compat(target,store).waitTime?.active||pendingPrereqs(target,store).length)fail('CARD_WAITING','#'+short(target.id)+' 还有等待条件');
       const contract=contractOf(target.body);
       if(!contract.goal||!contract.done.length)fail('CARD_CONTRACT_REQUIRED','#'+short(target.id)+' 缺目标或验收结果');
-      if(b.workset.cardRounds?.[target.id]&&b.workset.cardRounds[target.id]!==Math.max(1,target.body.round||0))
-        fail('CARD_ROUND_CHANGED','#'+short(target.id)+' 已不在施工开始时的轮次');
+      const frozen=b.workset.cardPhases?.[target.id];
+      if(frozen&&(Number(frozen.phaseId)!==Number(target.body.phase&&target.body.phase.id)||(frozen.designVersion!=null&&Number(frozen.designVersion)!==Number(target.body.design&&target.body.design.version||0))))
+        fail('CARD_PHASE_CHANGED','#'+short(target.id)+' 的阶段或 Design 已变化');
     }
     const frozenRequirements=doneNodes.flatMap(cardRequirementRows);
-    return doMut(actor,node.id,'review.submit',{requirementsFrozen:true,requirements:frozenRequirements,cardRounds:memberRounds(doneNodes)},expectedVersion??node.version);
+    return doMut(actor,node.id,'review.submit',{requirementsFrozen:true,requirements:frozenRequirements,cardRounds:memberRounds(doneNodes),cardPhases:memberPhases(doneNodes)},expectedVersion??node.version);
   }
 
-  // ---- the fix lane (#797b75ce): no card, no review; the global file lock and a failing-before test stay ----
-  const FIX_CIRCLE='修';
-  function fixCircle(actor,store=workSnapshot()){
-    const hit=(store.nodes||[]).find(n=>n&&n.type==='circle'&&n.title===FIX_CIRCLE);if(hit)return hit;
-    const id=crypto.randomUUID();workRoot.circleCreate(actor,{id,title:FIX_CIRCLE,goal:'所有 bug 的快速通道：恢复已经明确的正确行为，不分权限、隐私、数据、记忆、性能或界面。修不建卡、不进候选、不审核；有文件就锁，完成只留一条日志。测试、备份和额外验证按实际风险决定，不是流程门。写不出原本应该怎样的，不是修。',changes:{order:'90'}});
-    return resolveAny(id);
-  }
   function myFix(actor,ref){
     if(ref){const n=resolve(ref);if(!isFix(n))fail('NOT_A_FIX','这不是一次修');return n;}
     const mine=workNodes().filter(n=>isFix(n)&&n.body.stage==='coding'&&(n.body.coding.activeCoders||[]).includes(actor));
     if(mine.length!==1)fail(mine.length?'AMBIGUOUS':'NOT_FOUND',mine.length?'你手上有多个在修的，带 id':'你手上没有在修的');return mine[0];
   }
-  function fixStart(actor,{broken,files=[],title=''}={}){
+  function fixStart(actor,{broken,files=[],title='',workRefs=[],circle=null}={}){
     const what=text(broken,1000);if(!what)fail('FIX_EVIDENCE_REQUIRED','修要写一句：原本应该怎样、现在坏在哪（text）。写不出原本应该怎样的，不是修');
     const normalized=uniq((files||[]).map(claimPath));
     assertGlobalClaimAvailable({nodes:workNodes().concat([{id:'__new__',body:{schema:WORK_SCHEMA,stage:'coding',coding:{fileClaims:{}}}}])},'__new__',normalized);
+    const linkedCards=[],linkedCircles=[];
+    for(const ref of uniq(Array.isArray(workRefs)?workRefs:[workRefs]).filter(Boolean)){
+      let n;try{n=resolveAny(ref);}catch(_){continue;}
+      if(n.type==='circle')linkedCircles.push(n.id);
+      else if(isWork(n)&&n.body.lane==='card')linkedCards.push(n.id);
+      else if(isWork(n)&&n.body.lane==='work'&&n.body.workset&&Array.isArray(n.body.workset.cards))linkedCards.push(...n.body.workset.cards);
+    }
+    const rawCircles=Array.isArray(circle)?circle:(circle?String(circle).split(/[,，]/).map(x=>x.trim()).filter(Boolean):[]);
+    for(const cr of rawCircles){
+      let c;try{c=resolveAny(cr);}catch(_){continue;}
+      if(c&&c.type==='circle')linkedCircles.push(c.id);
+    }
     const id=crypto.randomUUID();
-    workRoot.create(actor,{id,stage:'coding',lane:'fix',title:text(title,200)||('修：'+[...what].slice(0,40).join('')),fix:{broken:what,evidence:what}});
+    workRoot.create(actor,{id,stage:'coding',lane:'fix',title:text(title,200)||('修：'+[...what].slice(0,40).join('')),fix:{broken:what,evidence:what,linkedCards:uniq(linkedCards),linkedCircles:uniq(linkedCircles)}});
     const node=resolve(id);context.read({actor,node,purpose:'coding'});
     return doMut(actor,id,'coding.claim',{files:normalized},node.version);
   }
   function fixFinish(actor,ref,{log,failingTest,backup,workRefs=[],circle=null,expectedVersion}={}){
     const node=myFix(actor,ref),body=text(log,12000);if(!body)fail('CODING_EVIDENCE_REQUIRED','写一条日志：干了什么、为什么');
     const r=doMut(actor,node.id,'fix.finish',{log:body,failingTest,backup},expectedVersion==null?node.version:expectedVersion);
-    const fc=fixCircle(actor),head='【修】'+node.body.fix.broken+'\n';
+    const finishedNode=resolve(node.id);
+    const head='【修】'+node.body.fix.broken+'\n';
     const verification=text(failingTest,2000),backupText=text(backup,2000);
     const extra=(verification?'\n验证：'+verification:'')+(backupText?'\n备份：'+backupText:'');
-    const written=logWrite(actor,{text:head+body+extra,workRefs,circle:[fc.id,...(circle?String(circle).split(/[,，]/).map(x=>x.trim()).filter(Boolean):[])].join(',')});
+    const startCards=(node.body.fix&&Array.isArray(node.body.fix.linkedCards))?node.body.fix.linkedCards:[];
+    const startCircles=(node.body.fix&&Array.isArray(node.body.fix.linkedCircles))?node.body.fix.linkedCircles:[];
+    const linkedCardIds=uniq([...startCards,...uniq(workRefs).map(x=>{try{const n=resolveAny(x);return isWork(n)&&n.body.lane==='card'?n.id:null;}catch(_){return null;}}).filter(Boolean)]);
+    const extraCircles=uniq(workRefs).map(x=>{try{const c=resolveAny(x);return c&&c.type==='circle'?c.id:null;}catch(_){return null;}}).filter(Boolean);
+    const circleList=uniq([...startCircles,...extraCircles,...(circle?String(circle).split(/[,，]/).map(x=>x.trim()).filter(Boolean):[]).map(x=>{try{const c=resolveAny(x);return c&&c.type==='circle'?c.id:null;}catch(_){return null;}}).filter(Boolean)]);
+    const receipt=buildExecutionReceipt(finishedNode,{kind:'fix',linkedCards:linkedCardIds,linkedCircles:circleList,log:body,verification,rollback:backupText||null,at:now()});
+    const written=logWrite(actor,{text:head+body+extra,workRefs:linkedCardIds,circle:circleList.join(',')||null,receipt});
+    workRoot.archiveExecution(actor,node.id,{logId:written.log&&written.log.id||null,receipt});
+    const fixFiles=uniq((node.body.resourceRefs||[]).filter(r=>r&&r.kind==='file'&&r.scope==='filesystem'&&r.id&&!String(r.id).endsWith('/')).map(r=>r.id));
+    if(fixFiles.length){
+      const latestStore=workSnapshot(),fixSet=new Set(fixFiles);
+      const linkedIds=new Set(uniq(workRefs).map(ref=>{try{return resolve(ref,latestStore).id;}catch(_){return null;}}).filter(Boolean));
+      for(const other of workNodes(latestStore)){
+        if(!isJob(other)||TERMINAL.has(other.body.stage))continue;
+        const otherCards=other.body.workset&&Array.isArray(other.body.workset.cards)?other.body.workset.cards:[];
+        const linked=linkedIds.has(other.id)||otherCards.some(cid=>linkedIds.has(cid));
+        const otherFiles=(other.body.resourceRefs||[]).filter(r=>r&&r.kind==='file'&&r.scope==='filesystem'&&r.id).map(r=>r.id);
+        const overlapping=otherFiles.filter(p=>fixSet.has(p));
+        if(linked||overlapping.length)sources.recordExternalChanges(other.id,Number(other.body.round||1),linked?fixFiles:overlapping,{sourceRef:node.id,reason:'fix_finish'});
+      }
+    }
     const advancedCards=[];
     for(const ref of uniq(workRefs)){
       let target;try{target=resolve(ref);}catch(_){continue;}
@@ -827,16 +939,27 @@ function createWorkNextAdapter({
   function candidateVerdict(actor,ref,{verdict,note,ownerSaid,expectedVersion}={}){return doMut(actor,ref,'candidate.verdict',{verdict,note,ownerSaid},expectedVersion);}
   function reviewVerdict(actor,ref,{kind='all',verdict,note,reviewEvidence,expectedVersion}={}){
     const store=workSnapshot(),node=resolve(ref,store),ev=typeof reviewEvidence==='string'?JSON.parse(reviewEvidence):reviewEvidence;
-    if(isJob(node)&&verdict==='pass'&&node.body.workset.requirementsFrozen===true&&Object.keys(node.body.workset.cardRounds||{}).length){
-      const targets=(node.body.workset.cardsDone||[]).map(id=>resolve(id,store));
+    if(isJob(node)&&verdict==='pass'&&node.body.workset.requirementsFrozen===true&&Object.keys(node.body.workset.cardPhases||node.body.workset.cardRounds||{}).length){
+      const targets=(node.body.workset.phaseTargets||[]).map(id=>resolve(id,store));
       const latest=targets.flatMap(cardRequirementRows);
       if(!sameRequirements(latest,node.body.workset.requirements||[]))
         fail('WORK_REQUIREMENTS_CHANGED','正式卡的完成条件已变化，请撤回交工并核验现行条件');
     }
-    sources.assertReady(actor,node);assertContextReceipt(actor,node.id,'review');
-    const deps=dependencyState(actor,node,store),evidenceContext=reviewEvidenceContext(actor,node,store,deps);
+    const sourceStatus=sources.assertReady(actor,node);
+    if(verdict==='pass'&&(sourceStatus.driftedSources||[]).length){
+      fail('REVIEW_SOURCE_DRIFTED','送审后受影响源码发生变更（'+sourceStatus.driftedSources.map(x=>x.path).join('、')+'），不能直接 PASS；请退回或重新交工封存后再送审',{driftedSources:sourceStatus.driftedSources.map(x=>x.path)});
+    }
+    assertContextReceipt(actor,node.id,'review');
+    const deps=dependencyState(actor,node,store),evidenceContext=reviewEvidenceContext(actor,node,store,deps,sourceStatus);
     const result=doMut(actor,node.id,'review.verdict',{kind,verdict,note,evidence:ev,evidenceContext},expectedVersion);
-    return isJob(node)&&result.item.stage==='done'?{...result,closedCards:result.item.job.cardsDone}:result;
+    if(isJob(node)&&result.item&&result.item.stage==='done'){
+      const finishedNode=resolve(node.id);
+      const receipt=buildExecutionReceipt(finishedNode,{kind:'workset',linkedCards:node.body.workset&&node.body.workset.cards||[],at:now()});
+      const recLog=logWrite(actor,{text:'【施工验收通过】'+(node.body.workset&&node.body.workset.goal||node.title)+(note?'\n审核结论：'+note:''),workRefs:node.body.workset&&node.body.workset.cards||[],receipt});
+      workRoot.archiveExecution(actor,node.id,{logId:recLog.log&&recLog.log.id||null,receipt});
+      return {...result,passedPhases:result.item.job.phaseTargets,receipt};
+    }
+    return result;
   }
   function allowSelf(actor,ref,{who,what,ownerSaid,expectedVersion}={}){return doMut(actor,ref,'allow_self',{who,what,ownerSaid},expectedVersion);}
   function drop(actor,ref,{note,ownerSaid,expectedVersion}={}){return doMut(actor,ref,'drop',{note,ownerSaid},expectedVersion);}
@@ -894,9 +1017,9 @@ function createWorkNextAdapter({
     const f=c.fields||{},all=store.nodes||[],membersRows=workRoot.circleMembers(c.id,store);
     const ms=membersRows.map(x=>{
       const n=all.find(z=>z&&z.id===x.ref),isCircle=!!(n&&n.type==='circle'),completed=isCircle?((n.fields||{}).lifecycle==='completed'):(n?workRoot.isCompleted(n):null);
-      const projected=isWork(n)?workStatusOn(n,store):null;
-      const stage=isCircle?((n.fields||{}).lifecycle||'active'):isWork(n)?n.body.stage:null;
-      const stageName=x.deleted?'已删除':isCircle?'圈 · '+stage:isWork(n)?(projected?.stageName||stageLabel(n.body)):(n?'旧工作':'已删除');
+      const proj=isWork(n)?cardStageProjection(n,store):null;
+      const stage=isCircle?((n.fields||{}).lifecycle||'active'):proj?proj.stage:null;
+      const stageName=x.deleted?'已删除':isCircle?'圈 · '+stage:proj?proj.stageName:(n?'旧工作':'已删除');
       const ended=!!x.deleted||(isCircle?['completed','superseded'].includes(stage):isWork(n)?TERMINAL.has(stage):(n?completed===true||String(n.status||'')==='dropped':true));
       return{...x,order:isCircle?(Number.isFinite(Number((n.fields||{}).order))?Number((n.fields||{}).order):50):null,title:n&&n.title||x.title,type:n&&n.type||x.nodeType,stage,stageName,activeCoders:isWork(n)?doingOn(n,store):[],summary:isWork(n)?(contractOf(n.body).goal||null):null,fix:isWork(n)&&n.body.fix?{broken:n.body.fix.broken,escalated:!!n.body.fix.escalated}:null,completed,ended};
     });
@@ -909,36 +1032,39 @@ function createWorkNextAdapter({
     const treeWorks=(cid,seen=new Set())=>{if(seen.has(cid))return [];seen.add(cid);const out=[];
       for(const x of workRoot.circleMembers(cid,store)){if(x.deleted)continue;const n=all.find(z=>z&&z.id===x.ref);if(!n)continue;if(n.type==='circle')out.push(...treeWorks(n.id,seen));else if(isWork(n))out.push(n);}
       return out;};
-    const memberWorks=[...new Map(treeWorks(c.id).map(n=>[n.id,n])).values()];
-    const longCards=memberWorks.filter(n=>n.body.lane==='card');
+    const memberWorks=[...new Map(treeWorks(c.id).map(n=>[n.id,n])).values()].filter(n=>n.body.lane==='card');
+    const longCards=memberWorks;
 
-    const working=memberWorks.filter(n=>['coding','candidate','review'].includes(n.body.stage)||jobsOn(n,store).length).map(n=>{const js=jobsOn(n,store);return{ref:n.id,title:n.title,stage:n.body.stage,stageName:js.length?'关联施工（'+js.map(w=>'#'+short(w.id)+' '+stageLabel(w.body)).join('、')+'）':stageLabel(n.body),activeCoders:doingOn(n,store),workset:worksetFor(n,store)};});
+    const working=memberWorks.filter(n=>{const p=cardState(n,store);return p.state==='review'||p.activeTag==='coding'||p.activeTag==='finished'||Boolean(p.currentExecution);}).map(n=>{const p=cardState(n,store);return{ref:n.id,title:n.title,stage:p.stage,activeTag:p.activeTag,stageName:p.stageName,activeCoders:doingOn(n,store),currentExecution:p.currentExecution};});
     const superseded=memberWorks.filter(n=>(workRoot.relationsFor(n.id,store).leadsTo||[]).length).map(n=>n.id);
     const tl80=timeline({workIds:memberWorks.map(n=>n.id),circleId:c.id,limit:80},store),recent=tl80.slice(0,20);
     // Who knows this area best: who wrote the most of its recent history (logs, coding rounds).
     const tally={};for(const x of tl80)if(x&&x.actor)tally[x.actor]=(tally[x.actor]||0)+1;
     const familiar=Object.entries(tally).sort((a,z)=>z[1]-a[1]).slice(0,3).map(([actor,count])=>({actor,count}));
     // Cards that shape the understanding of this project: everything unfinished, plus finished foundation / governance cards.
-    const ORDER={coding:0,candidate:1,review:1,patch:2,design:2,plan:2,draft:3,done:4};
+    const ORDER={coding:0,active:1,candidate:2,review:2,draft:3,done:4};
     const cards=memberWorks.filter(n=>n.body.stage!=='dropped'&&(n.body.stage!=='done'||['foundation','governance'].includes(((n.body.core&&(n.body.core.confirmed||n.body.core.draft))||{}).cardKind)))
-      .map(n=>{const k=(n.body.core&&(n.body.core.draft||n.body.core.confirmed))||null;return{ref:n.id,title:n.title,stage:n.body.stage,stageName:STAGE_NAME[n.body.stage],summary:k&&k.summary||null,cardKind:k&&k.cardKind||null,activeCoders:clone(n.body.coding.activeCoders||[]),fix:n.body.fix?{broken:n.body.fix.broken,escalated:!!n.body.fix.escalated}:null};})
+      .map(n=>{const k=(n.body.core&&(n.body.core.draft||n.body.core.confirmed))||null,p=cardStageProjection(n,store);return{ref:n.id,title:n.title,stage:p.stage,activeTag:p.activeTag,stageName:p.stageName,summary:k&&k.summary||null,cardKind:k&&k.cardKind||null,activeCoders:doingOn(n,store),fix:n.body.fix?{broken:n.body.fix.broken,escalated:!!n.body.fix.escalated}:null};})
       .sort((a,z)=>(ORDER[a.stage]==null?5:ORDER[a.stage])-(ORDER[z.stage]==null?5:ORDER[z.stage]));
     const order=Number.isFinite(Number(f.order))&&String(f.order).trim()!==''?Number(f.order):50;
     const notes=k=>(Array.isArray(f[k])?f[k]:[]).filter(x=>x&&x.id&&x.text).map(x=>clone(x));
     const decisions=notes('decisions'),issues=notes('issues'),ideas=notes('ideas');
-    return{id:c.id,version:c.version,title:c.title,order,decisions,issues,ideas,goal:f.goal||'',parentCircleId:parents[0]?parents[0].ref:null,core:clone(f.core||null),doneWhen:f.doneWhen||null,lifecycle:f.lifecycle||c.status||'active',governanceRefs,members:ms,memberCount:live.length,counts,done,now:working,cards,familiar,supersededRefs:superseded,timeline:recent,createdBy:c.creatorActor||null,updatedAt:c.updatedAt,createdAt:c.createdAt};
+    const circleActiveFixes=activeFixesForCircle(c.id,new Set(memberWorks.map(n=>n.id)),store);
+    return{id:c.id,version:c.version,title:c.title,order,decisions,issues,ideas,goal:f.goal||'',parentCircleId:parents[0]?parents[0].ref:null,core:clone(f.core||null),doneWhen:f.doneWhen||null,lifecycle:f.lifecycle||c.status||'active',governanceRefs,members:ms,memberCount:live.length,counts,done,now:working,activeFixes:circleActiveFixes,cards,familiar,supersededRefs:superseded,timeline:recent,createdBy:c.creatorActor||null,updatedAt:c.updatedAt,createdAt:c.createdAt};
   }
   function circleCreate(actor,{title,goal='',members:ms=[],reason='',changes={}}={}){
+    const resolved=(ms||[]).map(m=>resolveAny(m));
+    for(const n of resolved){if(!(n.type==='circle'||(isWork(n)&&n.body.lane==='card')))fail('CIRCLE_MEMBER_FORBIDDEN','Circle 只允许包含 Card 或子 Circle，不允许把其他类型节点塞进 Circle');}
     const id=crypto.randomUUID(),fields={...clone(changes||{})};delete fields.governanceRefs;
     workRoot.circleCreate(actor,{id,title:text(title,120),goal:text(goal,2000),changes:fields});
-    for(const m of ms){const n=resolveAny(m);workRoot.relate(actor,{type:'contains',from:id,to:n.id,reason:text(reason,1000)||'建圈时圈进来'});}
+    for(const n of resolved){workRoot.relate(actor,{type:'contains',from:id,to:n.id,reason:text(reason,1000)||'建圈时圈进来'});}
     return circleRead(id);
   }
   function circleUpdate(actor,ref,{title,goal,changes={},expectedVersion}={}){
     const c=resolveAny(ref);if(c.type!=='circle')fail('NOT_FOUND','不是圈');
     workRoot.circleUpdate(actor,c.id,{title:title===undefined?undefined:text(title,120),goal:goal===undefined?undefined:text(goal,2000),changes:clone(changes||{}),expectedVersion});return circleRead(c.id);
   }
-  function circleAdd(actor,ref,{member,reason=''}={}){const c=resolveAny(ref),m=resolveAny(member);workRoot.relate(actor,{type:'contains',from:c.id,to:m.id,reason:text(reason,1000)||'圈进'});return circleRead(c.id);}
+  function circleAdd(actor,ref,{member,reason=''}={}){const c=resolveAny(ref),m=resolveAny(member);if(!(m.type==='circle'||(isWork(m)&&m.body.lane==='card')))fail('CIRCLE_MEMBER_FORBIDDEN','Circle 只允许包含 Card 或子 Circle，不允许把其他类型节点塞进 Circle');workRoot.relate(actor,{type:'contains',from:c.id,to:m.id,reason:text(reason,1000)||'圈进'});return circleRead(c.id);}
   function circleRemove(actor,ref,{member,reason=''}={}){const c=resolveAny(ref),m=resolveAny(member),live=(workRoot.circleMembers(c.id)||[]).find(x=>!x.deleted&&x.ref===m.id);if(!live)fail('NOT_FOUND','不在这个圈里');workRoot.unrelate(actor,{relationId:live.relationId,expectedVersion:live.version,reason:text(reason,1000)||'圈出'});return circleRead(c.id);}
   function circleMerge(actor,ref,{target,ownerSaid}={}){
     const a=resolveAny(ref),b=resolveAny(target);if(a.type!=='circle'||b.type!=='circle')fail('NOT_FOUND','合并的两边都要是圈');
@@ -970,13 +1096,14 @@ function createWorkNextAdapter({
     const hits=(store.logs||[]).filter(l=>l&&(l.id===q||l.id.startsWith(q)));
     if(hits.length!==1)fail(hits.length?'AMBIGUOUS':'NOT_FOUND',hits.length?'匹配到多条日志':'没有这条日志');return hits[0];
   }
-  function logWrite(actor,{text:body,workRef=null,workRefs=[],circle=null}={}){
+  function logWrite(actor,{text:body,workRef=null,workRefs=[],circle=null,receipt=null}={}){
     const store=workSnapshot(),targets=[workRef,...(Array.isArray(workRefs)?workRefs:[])].filter(Boolean).map(r=>{try{return resolve(r,store);}catch(e){const any=resolveAny(r,store);if(any.type==='circle')return any;throw e;}});
     const job=targets.find(isJob);
     const ids=uniq([...targets.filter(n=>n.type!=='circle').map(n=>n.id),...(job?.body.workset.cards||[])]);
     const cs=[...new Map([...(circle?String(circle).split(/[,，]/).map(x=>x.trim()).filter(Boolean).map(x=>resolveAny(x,store)):[]),...targets.filter(n=>n.type==='circle')].map(c=>[c.id,c])).values()];for(const c of cs)if(c.type!=='circle')fail('NOT_FOUND','circle 指的不是圈');
-    const id=crypto.randomUUID();workRoot.logCreate(actor,{id,text:body,workRefs:ids,circleRefs:cs.map(c=>c.id),worksetRef:job?.id||null});
     const byId=new Map(workNodes(store).map(n=>[n.id,n]));
+    const phaseBindings=Object.fromEntries(ids.map(ref=>byId.get(ref)).filter(n=>n&&n.body&&n.body.lane==='card'&&n.body.phase).map(n=>{const d=currentPhaseDesign(n.body);return[n.id,{phaseId:Number(n.body.phase.id),designVersion:d?Number(d.version||0)||null:null}];}));
+    const id=crypto.randomUUID();workRoot.logCreate(actor,{id,text:body,workRefs:ids,circleRefs:cs.map(c=>c.id),worksetRef:job?.id||null,phaseBindings,receipt});
     return{log:resolveLog(id),targets:[...ids.map(x=>'#'+short(x)+' '+((byId.get(x)||{}).title||'')),...cs.map(c=>'◯ '+c.title)]};
   }
   function logUpdate(actor,ref,{text:body,ownerSaid,expectedVersion}={}){const l=resolveLog(ref);workRoot.logUpdate(actor,l.id,{text:body,ownerSaid,expectedVersion});return resolveLog(l.id);}
@@ -990,13 +1117,13 @@ function createWorkNextAdapter({
 
   const api={
     STAGES:Object.keys(STAGE_NAME),STAGE_NAME,CONTENT_KEYS,ownerId:owner,get members(){return memberList();},displayName:nameOf,
-    list,get,turnsFor,turnIsFor,codingFor,canWrite,canWriteFile,legacyList,plannerSnapshot,candidatesFor,stepName,writeSemantics,
+    cards,card,activeExecutions,execution,activeFixes,overview,cardState,list,get,turnsFor,turnIsFor,codingFor,canWrite,canWriteFile,legacyList,plannerSnapshot,candidatesFor,stepName,writeSemantics,
     contextRead,assertContextReceipt,designRead,
-    create,update,designWrite,roundOpen,codingClaim,codingRelease,handoff,coreWrite,
+    create,update,designWrite,cardFinish,cardReopen,codingClaim,codingRelease,handoff,coreWrite,
     candidateVerdict,reviewVerdict,allowSelf,drop,waitNote,waitClear,
     relate,unrelate,resolvePrerequisite,constraintAck,waitAlertAck,reconcile,remove,
-    projects:projectProjections,circles,circleRead,circleCreate,circleUpdate,circleAdd,circleRemove,circleDelete,circleMerge,circleNote,circleNoteClose,
-    timeline,logWrite,logUpdate,logDelete,continuityDetach,fixEscalate,fixStart,fixFinish,fixCircle,workStart,workScope,workFinish,reviewSubmit,workWithdraw:(actor,ref,args={})=>doMut(actor,ref,'work.withdraw',args,args.expectedVersion),impact,ownerFlags
+    circles,circleRead,circleCreate,circleUpdate,circleAdd,circleRemove,circleDelete,circleMerge,circleNote,circleNoteClose,
+    timeline,logWrite,logUpdate,logDelete,continuityDetach,currentTruthGc,migrateWorkModelV4:actor=>workRoot.migrateWorkModelV4(actor),fixEscalate,fixStart,fixFinish,workStart,workScope,workFinish,reviewSubmit,workWithdraw:(actor,ref,args={})=>doMut(actor,ref,'work.withdraw',args,args.expectedVersion),impact,ownerFlags
   };
   return Object.freeze(api);
 }

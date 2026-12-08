@@ -18,10 +18,10 @@ function nodeId(n){return String(n.id||'');}
 function workNextArtifacts(node){
   const b=node&&node.body&&node.body.schema==='house.work.next.v1'?normalizeWorkBody(node.body):(node&&node.body||{}),legacy=clone(b.migration&&b.migration.legacyArtifacts||[]),derived=[];
   let version=Math.max(0,...legacy.filter(a=>a&&a.kind==='work-result').map(a=>Number(a.version||0)));
-  for(const rr of b.rounds||[]){
-    if(!rr||rr.closedBy!=='pass'||!rr.core)continue;version+=1;
-    const refs=clone(rr.resourceRefs||[]);if(!refs.some(r=>r&&r.kind==='artifact'&&r.scope==='meeting'&&r.id===node.id))refs.push({kind:'artifact',scope:'meeting',id:node.id});
-    derived.push({workRef:node.id,rootRef:node.rootId||node.id,kind:'work-result',version,current:false,createdAt:rr.at||node.updatedAt||'',cardKind:rr.core.cardKind,core:clone(rr.core),coreHistory:[],resourceRefs:refs,circles:[],designRef:rr.designVersion?'house:work:'+node.id+':design:v'+rr.designVersion:null,resultRef:'house:work:'+node.id+':round:'+rr.round,authorityEffects:[],schemaEffects:[],capabilityEffects:[],provenance:{workRef:node.id,source:'work-next-round'}});
+  for(const rec of b.phaseReceipts||[]){
+    if(!rec||!rec.phaseId||!rec.core)continue;version+=1;
+    const refs=clone(rec.resourceRefs||[]);if(!refs.some(r=>r&&r.kind==='artifact'&&r.scope==='meeting'&&r.id===node.id))refs.push({kind:'artifact',scope:'meeting',id:node.id});
+    derived.push({workRef:node.id,rootRef:node.rootId||node.id,kind:'work-result',version,current:false,createdAt:rec.at||node.updatedAt||'',cardKind:rec.core.cardKind,core:clone(rec.core),coreHistory:[],resourceRefs:refs,circles:[],designRef:rec.designVersion?'house:work:'+node.id+':phase:'+rec.phaseId+':design:v'+rec.designVersion:null,resultRef:'house:work:'+node.id+':phase:'+rec.phaseId,authorityEffects:[],schemaEffects:[],capabilityEffects:[],provenance:{workRef:node.id,source:'work-phase-receipt',phaseId:rec.phaseId,worksetRef:rec.worksetRef||null}});
   }
   const out=legacy.map(a=>({...a,current:false})).concat(derived);if(out.length)out[out.length-1].current=true;return out;
 }
@@ -30,9 +30,9 @@ function workFields(node){
     const b=normalizeWorkBody(node.body),c=b.core||{};
     return {
       _workNext:true,schema:'house.work.next.v1',stage:b.stage,stageAt:b.stageAt,round:Number(b.round||0),
-      design:clone(b.design||null),cardCore:clone(c.confirmed||c.draft||null),coreDraft:null,coreDraftStale:!!c.stale,coreHistory:clone(c.history||[]),
+      design:clone(b.design||null),phase:clone(b.phase||null),cardCore:clone(c.confirmed||c.draft||null),coreDraft:null,coreDraftStale:!!c.stale,coreHistory:[],
       resourceRefs:clone(b.resourceRefs||[]),fileLocks:clone(b.coding&&b.coding.fileClaims||{}),activeCoders:clone(b.coding&&b.coding.activeCoders||[]),roundCoders:clone(b.coding&&b.coding.roundCoders||[]),codingParts:clone(b.coding&&b.coding.parts||{}),responsibility:clone(b.responsibility||{}),
-      candidate:clone(b.candidate||null),review:clone(b.review||null),rounds:clone(b.rounds||[]),ownerSaid:clone(b.ownerDecisions||[]),waitNote:b.waitNote||null,waitUntil:b.waitUntil||null,
+      candidate:clone(b.candidate||null),review:clone(b.review||null),waitNote:b.waitNote||null,waitUntil:b.waitUntil||null,
       artifacts:workNextArtifacts({...node,body:b}),authorityChanges:[],requiresAuthority:[],schemaRefs:[],schemaEffects:[],capabilityEffects:[],relationCheckReceipt:null
     };
   }
@@ -40,7 +40,7 @@ function workFields(node){
 }
 function projectCanonicalWorkSource(store){
   if(!store||!Array.isArray(store.nodes)||!Array.isArray(store.relations))throw new Error('canonical Tree nodes/relations required');
-  const nodes=store.nodes.filter(n=>n&&typeof n==='object').map(n=>n&&n.type==='work-plan'&&n.body&&n.body.schema==='house.work.next.v1'?{...n,fields:workFields(n)}:n),byId=new Map();
+  const nodes=store.nodes.filter(n=>n&&typeof n==='object'&&!(n.type==='work-plan'&&n.body&&n.body.schema==='house.work.next.v1'&&n.body.lane!=='card')).map(n=>n&&n.type==='work-plan'&&n.body&&n.body.schema==='house.work.next.v1'?{...n,fields:workFields(n)}:n),byId=new Map();
   for(const n of nodes){if(byId.has(nodeId(n)))throw new Error('duplicate Tree node: '+nodeId(n));byId.set(nodeId(n),n);}
   const active=store.relations.filter(r=>r&&r.status==='active');
   // Effective governance is a projection of confirmed successors, not of

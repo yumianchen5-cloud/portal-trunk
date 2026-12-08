@@ -1,7 +1,7 @@
 {
   "name": "portal-trunk",
-  "version": "0.1.2",
-  "description": "Canonical Identity, Work and isolated Run for local human and AI collaboration",
+  "version": "0.2.0",
+  "description": "Canonical human + AI work workstation with Identity, Work, controlled execution, messages, search, Web and MCP",
   "license": "PolyForm-Noncommercial-1.0.0",
   "main": "index.js",
   "exports": {
@@ -16,7 +16,7 @@
   },
   "scripts": {
     "build": "node build-jail.js",
-    "test": "node demo.js && node test/release-regression.js",
+    "test": "node demo.js && node test/release-regression.js && node test/workstation-regression.js",
     "start": "node cli.js serve",
     "postinstall": "node build-jail.js"
   },

@@ -5,7 +5,7 @@ const {resourceKey}=require('../runtime/resource-ref');
 const {normalizeReviewEvidence}=require('./review-evidence');
 
 const WORK_SCHEMA = 'house.work.next.v1';
-const STAGES = Object.freeze(['draft','plan','design','coding','patch','candidate','review','done','dropped']);
+const STAGES = Object.freeze(['draft','active','plan','design','phase_done','coding','patch','candidate','review','done','dropped']);
 const TERMINAL = new Set(['done','dropped']);
 const ACCEPTED = new Set(['pass','skipped','not_needed']);
 const CONTENT_KEYS = Object.freeze(['source','understanding','possibilities','openQuestions','scope','doneWhen','notes']);
@@ -13,8 +13,8 @@ const CONTENT_KEYS = Object.freeze(['source','understanding','possibilities','op
 // Authority and execution are deliberately separate.
 // Human authority remains only where the product really needs a human choice.
 const DECISION_ACTIONS = new Set(['candidate.verdict','drop','coding.revoke','allow_self']);
-const AI_ACTIONS = new Set(['fix.finish','fix.escalate','candidate.retire_legacy','work.scope','work.finish','review.submit','core.write','coding.claim','coding.release','coding.handoff','design.handoff','review.verdict']);
-const SHARED_ACTIONS = new Set(['content.update','design.write','round.open','work.withdraw','wait.note','card.close']);
+const AI_ACTIONS = new Set(['fix.finish','fix.escalate','candidate.retire_legacy','work.scope','work.finish','review.submit','core.write','coding.claim','coding.release','coding.handoff','design.handoff','review.verdict','phase.pass','phase.open']);
+const SHARED_ACTIONS = new Set(['content.update','design.write','card.finish','card.reopen','work.withdraw','work.sync_design','wait.note']);
 
 function clone(v){ return v == null ? v : JSON.parse(JSON.stringify(v)); }
 function text(v,_max=20000){ return String(v==null?'':v).trim(); }
@@ -96,7 +96,9 @@ function birthCore(input){
 function fixRecord(raw,at){
   const broken=text(raw&&raw.broken,1000),evidence=text(raw&&raw.evidence,3000);
   if(!broken||!evidence)fail('FIX_EVIDENCE_REQUIRED','修要写清坏了什么（fix_broken）和怎么看出来的（fix_evidence）');
-  return{broken,evidence,openedAt:at||null,escalated:null};
+  const linkedCards=uniq((raw&&raw.linkedCards)||[]);
+  const linkedCircles=uniq((raw&&raw.linkedCircles)||[]);
+  return{broken,evidence,linkedCards,linkedCircles,openedAt:at||null,escalated:null};
 }
 function designText(d){ return designSections(d).map(s=>s.label+'\n'+(s.items?s.items.map((x,i)=>(i+1)+'. '+x).join('\n'):s.text)).join('\n\n'); }
 
@@ -122,6 +124,8 @@ function createWorkBody(input={}){
       notes:text(input.notes)
     },
     design:null,
+    phase:lane==='card'?{id:1,status:'active',openedAt:input.stageAt||null,passedAt:null,passedByWorkset:null,designVersion:null}:null,
+    phaseReceipts:[],
     round:lane==='card'?0:1,
     workset:lane==='work'?clone(input.workset):null,
     coding:{activeCoders:[],roundCoders:[],fileClaims:{},parts:{}},
@@ -151,13 +155,15 @@ function normalizeWorkBody(raw){
   // A piece of work (施工): what it is for, which cards it touches, what in it the human must see, which cards it finishes.
   const ws=b.workset&&typeof b.workset==='object'?b.workset:{};
   const frozenRequirements=Array.isArray(ws.requirements)?ws.requirements.map(r=>({
-    ref:text(r&&r.ref,500),workRef:text(r&&r.workRef,200),designVersion:r&&r.designVersion==null?null:Number(r.designVersion),
+    ref:text(r&&r.ref,500),workRef:text(r&&r.workRef,200),phaseId:r&&r.phaseId==null?null:Number(r.phaseId),designVersion:r&&r.designVersion==null?null:Number(r.designVersion),
     clauseIndex:r&&r.clauseIndex==null?null:Number(r.clauseIndex),text:text(r&&r.text,4000)
   })).filter(r=>r.ref&&r.workRef&&r.text):[];
+  const normalizedCardRounds=clone(ws.cardRounds||{}),normalizedCardPhases=clone(ws.cardPhases||{});
+  for(const [ref,round] of Object.entries(normalizedCardRounds))if(!normalizedCardPhases[ref])normalizedCardPhases[ref]={phaseId:Number(round||1),designVersion:null};
   b.workset=b.lane==='work'?{
-    goal:text(ws.goal,2000),reason:text(ws.reason,4000),cards:uniq(ws.cards),areas:uniq(ws.areas),cardRounds:clone(ws.cardRounds||{}),
+    goal:text(ws.goal,2000),reason:text(ws.reason,4000),cards:uniq(ws.cards),areas:uniq(ws.areas),cardRounds:normalizedCardRounds,cardPhases:normalizedCardPhases,
     requirementsFrozen:ws.requirementsFrozen===true,requirements:frozenRequirements,
-    forOwner:uniq(ws.forOwner),cardsDone:uniq(ws.cardsDone),
+    forOwner:uniq(ws.forOwner),phaseTargets:uniq(ws.phaseTargets),lastPhaseTargets:uniq(ws.lastPhaseTargets),
     finishedAt:ws.finishedAt?String(ws.finishedAt):null,finishedBy:ws.finishedBy?String(ws.finishedBy):null,
     submittedAt:ws.submittedAt?String(ws.submittedAt):null,submittedBy:ws.submittedBy?String(ws.submittedBy):null,
     escalated:ws.escalated||null
@@ -167,16 +173,30 @@ function normalizeWorkBody(raw){
   b.content=b.content&&typeof b.content==='object'?b.content:{};
   for(const k of CONTENT_KEYS)b.content[k]=text(b.content[k]);
   b.design=b.design&&typeof b.design==='object'?b.design:null;
+  if(b.lane==='card'){
+    const rawPhase=b.phase&&typeof b.phase==='object'?b.phase:{};
+    const phaseId=Math.max(1,Number(rawPhase.id||b.round||1));
+    const inferredPassed=b.stage==='phase_done'||b.stage==='done';
+    b.phase={id:phaseId,status:(rawPhase.status==='passed'||inferredPassed)?'passed':'active',openedAt:rawPhase.openedAt||b.stageAt||null,passedAt:rawPhase.passedAt||null,passedByWorkset:rawPhase.passedByWorkset||null,designVersion:Object.prototype.hasOwnProperty.call(rawPhase,'designVersion')?(rawPhase.designVersion==null?null:Number(rawPhase.designVersion)||null):(b.design?Number(b.design.version||0)||null:null)};
+    if(b.stage==='phase_done'){b.phase.status='passed';b.stage='active';}
+  }else b.phase=null;
+  b.phaseReceipts=Array.isArray(b.phaseReceipts)?b.phaseReceipts.filter(x=>x&&x.phaseId).map(x=>({phaseId:Number(x.phaseId),designVersion:x.designVersion==null?null:Number(x.designVersion),worksetRef:x.worksetRef||null,at:x.at||null,reviewer:x.reviewer||null,reviewVerdict:x.reviewVerdict||null,verification:x.verification||null,resourceRefs:Array.isArray(x.resourceRefs)?clone(x.resourceRefs):[],rollbackRef:x.rollbackRef||null,dependencyEvidence:Array.isArray(x.dependencyEvidence)?clone(x.dependencyEvidence):[],core:x.core?clone(x.core):null})):[];
+  if(b.lane==='card'&&!b.phaseReceipts.length&&Array.isArray(b.rounds)){
+    b.phaseReceipts=b.rounds.filter(r=>r&&r.closedBy==='pass'&&r.core).map(r=>({phaseId:Number(r.round||0)||1,designVersion:r.designVersion==null?null:Number(r.designVersion),worksetRef:null,at:r.at||null,reviewer:r.review&&r.review.all&&r.review.all.by||null,reviewVerdict:'pass',verification:Object.values(r.coding||{}).map(x=>text(x&&x.verification,2000)).filter(Boolean).join('；')||null,resourceRefs:Array.isArray(r.resourceRefs)?clone(r.resourceRefs):[],rollbackRef:null,dependencyEvidence:[],core:clone(r.core)}));
+  }
   b.migration=b.migration&&typeof b.migration==='object'?b.migration:{};
   if(b.designReview&&typeof b.designReview==='object'&&!b.migration.legacyDesignReview)b.migration.legacyDesignReview=clone(b.designReview);
   delete b.designReview;
   b.round=Math.max(0,Number(b.round||0));
   if(b.tryAll===true&&!b.migration.retiredTryAll)b.migration.retiredTryAll=true;
   delete b.tryAll;
-  if(b.stage==='plan')b.stage=b.design?'design':'draft';
+  if(b.stage==='plan')b.stage=b.lane==='card'?(b.design?'active':'draft'):'coding';
   if(b.stage==='patch'){
     for(const p of b.patches||[])if(p&&['pending','revise'].includes(p.status))p.status='superseded';
-    b.stage=b.lane==='card'?(b.design?'design':'draft'):'coding';
+    b.stage=b.lane==='card'?(b.design?'active':'draft'):'coding';
+  }
+  if(b.lane==='card'&&['design','coding'].includes(b.stage)){
+    b.stage=(b.design||b.stage==='coding')?'active':'draft';
   }
   if(b.stage==='review'&&b.review&&b.review.mode==='split'){
     if(!b.migration.retiredSplitReview)b.migration.retiredSplitReview=clone(b.review);
@@ -197,22 +217,25 @@ function normalizeWorkBody(raw){
   b.core.draft=b.core.draft?clone(b.core.draft):null;
   b.core.draftAuthors=uniq(b.core.draftAuthors);
   b.core.stale=b.core.stale===true;
-  b.core.history=Array.isArray(b.core.history)?b.core.history:[];
-  b.core.draftHistory=Array.isArray(b.core.draftHistory)?b.core.draftHistory:[];
+  // Current-truth Work does not retain superseded core prose in the hot node.
+  b.core.history=[];
+  b.core.draftHistory=[];
   // Name cards have no draft stage any more: an old draft simply is the card's current name card.
   if(b.core.draft){
     if(b.core.confirmed)b.core.history.push(b.core.confirmed);
     b.core.confirmed={...b.core.draft,confirmedBy:b.core.draft.confirmedBy||b.core.draftAuthors[b.core.draftAuthors.length-1]||null};
     b.core.draft=null;b.core.draftAuthors=[];
   }
-  b.patches=Array.isArray(b.patches)?b.patches:[];
-  b.ownerDecisions=Array.isArray(b.ownerDecisions)?b.ownerDecisions:[];
-  b.skips=Array.isArray(b.skips)?b.skips:[];
-  b.rounds=Array.isArray(b.rounds)?b.rounds:[];
+  b.patches=(Array.isArray(b.patches)?b.patches:[]).filter(p=>p&&['pending','revise'].includes(p.status));
+  const ownerRows=Array.isArray(b.ownerDecisions)?b.ownerDecisions:[];
+  const ownerLatest=new Map();for(const row of ownerRows)if(row&&row.action)ownerLatest.set(String(row.action),row);
+  b.ownerDecisions=[...ownerLatest.values()].slice(-16);
+  b.skips=[];
+  b.rounds=b.lane==='work'&&!TERMINAL.has(b.stage)?(Array.isArray(b.rounds)?b.rounds:[]):[];
   b.waitNote=b.waitNote==null?null:text(b.waitNote,4000);
   b.waitUntil=b.waitUntil==null?null:text(b.waitUntil,100);
   b.waitForActor=b.waitForActor==null?null:text(b.waitForActor,200);
-  b.fix=b.fix&&typeof b.fix==='object'?b.fix:null;
+  b.fix=b.fix&&typeof b.fix==='object'?{...b.fix,linkedCards:uniq(b.fix.linkedCards||[]),linkedCircles:uniq(b.fix.linkedCircles||[])}:null;
   return b;
 }
 
@@ -301,14 +324,13 @@ function reviewComplete(b){
 }
 // The name card in effect is simply the latest one written; every earlier version stays in history.
 function setCore(b,core,actor,at,reason){
-  if(b.core.confirmed)b.core.history.push(clone(b.core.confirmed));
-  if(b.core.draft)b.core.draftHistory.push({at,by:actor,reason:reason||'',core:clone(b.core.draft)});
   b.core.confirmed=normalizeCardCore({...core,resourceRefs:clone(b.resourceRefs),confirmedAt:at,confirmedBy:actor});
   b.core.draft=null;b.core.draftAuthors=[];b.core.stale=false;
 }
 function completeReview(b,at){
   if(b.core&&b.core.confirmed)b.core.confirmed={...b.core.confirmed,resourceRefs:clone(b.resourceRefs)};
-  archiveRound(b,'pass',at);
+  // Revised review rounds are only live scaffolding; once PASS lands they leave the hot truth.
+  b.rounds=[];
   b.stage='done';
   b.coding.activeCoders=[];
   b.coding.fileClaims={};
@@ -333,7 +355,7 @@ function applyWorkAction(raw,action,input={},ctx={}){
     fail('UNKNOWN_WORK_ACTION','unknown work action: '+action);
   }
 
-  if(TERMINAL.has(b.stage)&&!(b.stage==='done'&&action==='round.open')){
+  if(TERMINAL.has(b.stage)&&!(b.stage==='done'&&action==='card.reopen')){
     const legacyCoreAllowance=false;
     if(!legacyCoreAllowance&&!['wait.note','core.write'].includes(action))fail('WORK_TERMINAL','work is already terminal');
   }
@@ -344,23 +366,33 @@ function applyWorkAction(raw,action,input={},ctx={}){
     if(Object.keys(changes).length)fail('CONTENT_FIELDS_RETIRED','Card 当前正文只认 Design；旧 content 只读历史');
 
   }else if(action==='design.write'){
-    if(b.lane!=='card'||!['draft','plan','design','coding'].includes(b.stage))fail('BAD_STAGE','只有当前卡可以更新目标、边界和验收');
-    if(b.stage==='coding'&&actor!==ctx.ownerId&&!b.coding.activeCoders.includes(actor)&&input.viaWorkset!==true)fail('CODER_REQUIRED','请由当前施工者更新卡的目标、边界和验收');
+    if(b.lane!=='card'||!['draft','active'].includes(b.stage))fail('BAD_STAGE','只有当前卡可以更新目标、边界和验收');
     const boxes=designBoxes(input||{},{draft:false}),old=b.design;
     b.design={version:Number(old&&old.version||0)+1,...boxes,author:actor,at};
+    if(b.stage==='draft'){
+      b.stage='active';
+      if(b.phase){b.phase.status='active';b.phase.designVersion=b.design.version;if(!b.phase.openedAt)b.phase.openedAt=at;}
+    }else if(b.phase&&b.phase.status==='active'){
+      b.phase.designVersion=b.design.version;
+      if(!b.phase.openedAt)b.phase.openedAt=at;
+    }
     b.responsibility={...normalizeResponsibility(b.responsibility),design:null};
-    if(b.stage!=='coding')b.stage='design';
 
-  }else if(action==='round.open'){
-    if(b.lane!=='card'||b.stage!=='done')fail('BAD_STAGE','只有已经收口的卡能开启下一轮');
-    if(!text(input.reason,4000))fail('REASON_REQUIRED','写一句为什么需要在原卡继续');
-    resetCodingForNextRound(b,at);
-    b.closedBy=null;b.roundReason=text(input.reason,4000);
-    b.stage='design';
+  }else if(action==='phase.open'){
+    if(b.lane!=='card'||b.stage!=='active'||!b.phase||b.phase.status!=='passed')fail('BAD_STAGE','只有最新阶段已通过的 Active Card 会自动开启下一阶段');
+    b.phase={id:Math.max(1,Number(b.phase.id||1))+1,status:'active',openedAt:at,passedAt:null,passedByWorkset:null,designVersion:b.design?Number(b.design.version||0)||null:null};
+    if(text(input.reason,4000))b.roundReason=text(input.reason,4000);
+
+  }else if(action==='card.reopen'){
+    if(b.lane!=='card'||b.stage!=='done')fail('BAD_STAGE','只有已经显式结束的长期 Card 能重新开启');
+    if(!text(input.reason,4000))fail('REASON_REQUIRED','写一句为什么重新开启原卡');
+    b.closedBy=null;b.phase={id:Math.max(1,Number(b.phase&&b.phase.id||b.round||1))+1,status:'active',openedAt:at,passedAt:null,passedByWorkset:null,designVersion:b.design?Number(b.design.version||0)||null:null};
+    b.roundReason=text(input.reason,4000);b.stage='active';
+
 
   }else if(action==='core.write'){
     const legacyBackfill=b.stage==='done'&&!b.core.confirmed;
-    if(!['draft','plan','design','coding','candidate','review'].includes(b.stage)&&!legacyBackfill)fail('CORE_STAGE_LOCKED','Core is written before completion; completed legacy work may only backfill a missing Core');
+    if(!['draft','active','plan','design','coding','candidate','review'].includes(b.stage)&&!legacyBackfill)fail('CORE_STAGE_LOCKED','Core is written before completion; completed legacy work may only backfill a missing Core');
     if(b.stage==='coding'&&!b.coding.activeCoders.includes(actor)&&input.viaWorkset!==true)fail('CORE_CODER_REQUIRED','only an active card coder or current workset operator may refresh Core during coding');
     const reason=text(input.reason,4000);
     if(b.stage==='coding'&&!reason)fail('REASON_REQUIRED','coding-stage Core changes require a reason');
@@ -384,13 +416,14 @@ function applyWorkAction(raw,action,input={},ctx={}){
     if(action==='coding.claim'&&b.lane==='card')fail('WORKSET_REQUIRED','Card 不是施工单位；从 Design 开 Workset');
     if(action==='coding.claim'&&b.lane==='work'&&b.workset.finishedAt){
       b.workset.finishedAt=null;b.workset.finishedBy=null;b.workset.submittedAt=null;b.workset.submittedBy=null;
-      b.workset.cardsDone=[];b.workset.requirementsFrozen=false;b.workset.requirements=[];b.workset.forOwner=[];
+      if(b.workset.phaseTargets.length)b.workset.lastPhaseTargets=uniq(b.workset.phaseTargets);b.workset.phaseTargets=[];b.workset.requirementsFrozen=false;b.workset.requirements=[];b.workset.forOwner=[];
       b.candidate=null;b.review=null;
     }
     if(action==='work.scope'){
       if(b.lane!=='work'||b.stage!=='coding'||!b.coding.activeCoders.includes(actor))fail('CODER_REQUIRED','只有当前施工者能扩入新发现的范围');
       b.workset.cards=uniq([...b.workset.cards,...uniq(input.cards)]);
       b.workset.cardRounds={...b.workset.cardRounds,...clone(input.cardRounds||{})};
+      b.workset.cardPhases={...b.workset.cardPhases,...clone(input.cardPhases||{})};
       if(input.areas!==undefined)b.workset.areas=uniq(input.areas);
       if(!b.workset.cards.length&&!b.workset.areas.length)fail('WORK_SCOPE_REQUIRED','写清实际范围');
     }
@@ -508,10 +541,15 @@ function applyWorkAction(raw,action,input={},ctx={}){
 
   }else if(action==='work.withdraw'){
     if(b.lane!=='work'||!['review','candidate'].includes(b.stage))fail('BAD_STAGE','只有已经送审的施工能撤回');
-    if(actor!==ctx.ownerId&&!b.coding.roundCoders.includes(actor))fail('DENIED','请由施工者撤回本轮送审');
+    if(input.byDesignUpdate!==true&&actor!==ctx.ownerId&&!b.coding.roundCoders.includes(actor))fail('DENIED','请由施工者撤回本轮送审');
     b.review=null;b.candidate=null;b.selfAllowances=[];b.stage='coding';
     b.workset.finishedAt=null;b.workset.finishedBy=null;b.workset.submittedAt=null;b.workset.submittedBy=null;
-    b.workset.cardsDone=[];b.workset.requirementsFrozen=false;b.workset.requirements=[];b.workset.forOwner=[];
+    if(b.workset.phaseTargets.length)b.workset.lastPhaseTargets=uniq(b.workset.phaseTargets);b.workset.phaseTargets=[];b.workset.requirementsFrozen=false;b.workset.requirements=[];b.workset.forOwner=[];
+    if(input.cardPhases&&typeof input.cardPhases==='object')b.workset.cardPhases={...b.workset.cardPhases,...clone(input.cardPhases)};
+
+  }else if(action==='work.sync_design'){
+    if(b.lane!=='work'||b.stage!=='coding')fail('BAD_STAGE','只有施工中的 Workset 可以同步最新 Design 版本');
+    if(input.cardPhases&&typeof input.cardPhases==='object')b.workset.cardPhases={...b.workset.cardPhases,...clone(input.cardPhases)};
 
   }else if(action==='work.finish'){
     if(b.lane==='card')fail('WORKSET_REQUIRED','Card 不直接交工；整段施工在 Workset 上 finish');
@@ -527,19 +565,20 @@ function applyWorkAction(raw,action,input={},ctx={}){
     if(b.lane==='work'){
       if(input.requirementsFrozen===true&&Array.isArray(input.requirements)){
         b.workset.requirementsFrozen=true;
-        b.workset.requirements=input.requirements.map(r=>({ref:text(r&&r.ref,500),workRef:text(r&&r.workRef,200),designVersion:r&&r.designVersion==null?null:Number(r.designVersion),clauseIndex:r&&r.clauseIndex==null?null:Number(r.clauseIndex),text:text(r&&r.text,4000)})).filter(r=>r.ref&&r.workRef&&r.text);
+        b.workset.requirements=input.requirements.map(r=>({ref:text(r&&r.ref,500),workRef:text(r&&r.workRef,200),phaseId:r&&r.phaseId==null?null:Number(r.phaseId),designVersion:r&&r.designVersion==null?null:Number(r.designVersion),clauseIndex:r&&r.clauseIndex==null?null:Number(r.clauseIndex),text:text(r&&r.text,4000)})).filter(r=>r.ref&&r.workRef&&r.text);
       }
       b.workset.forOwner=uniq([...b.workset.forOwner,...(Array.isArray(input.forOwner)?input.forOwner:[])]);
-      if(Array.isArray(input.cardsDone))b.workset.cardsDone=uniq(input.cardsDone).filter(id=>b.workset.cards.includes(id));
+      if(Array.isArray(input.phaseTargets)){b.workset.phaseTargets=uniq(input.phaseTargets).filter(id=>b.workset.cards.includes(id));b.workset.lastPhaseTargets=clone(b.workset.phaseTargets);}
       if(input.cardRounds)b.workset.cardRounds={...b.workset.cardRounds,...input.cardRounds};
+      if(input.cardPhases)b.workset.cardPhases={...b.workset.cardPhases,...clone(input.cardPhases)};
     }
     if(!pending&&!unfinished){
       const touchedFilesystem=(b.resourceRefs||[]).some(r=>r&&r.kind==='file'&&r.scope==='filesystem');
       // Pure inspection/support work with no Card completion and no filesystem
       // authority can close without Final Review. Once a Workset claimed source
       // bytes, ending construction only marks it ready for review; omitting
-      // cardsDone is never a review bypass.
-      if(!b.workset.cardsDone.length&&!touchedFilesystem){
+      // omitting phaseTargets is never a review bypass.
+      if(!b.workset.phaseTargets.length&&!touchedFilesystem){
         archiveRound(b,'work-recorded',at);b.stage='done';
       }else{
         b.workset.finishedAt=at;b.workset.finishedBy=actor;
@@ -550,27 +589,34 @@ function applyWorkAction(raw,action,input={},ctx={}){
 
   }else if(action==='review.submit'){
     if(b.lane!=='work'||b.stage!=='coding')fail('BAD_STAGE','只有已经结束施工、尚未送审的 Workset 可以送审');
-    const reviewScope=b.workset.cardsDone.length||(b.resourceRefs||[]).some(r=>r&&r.kind==='file'&&r.scope==='filesystem');
+    const reviewScope=b.workset.phaseTargets.length||(b.resourceRefs||[]).some(r=>r&&r.kind==='file'&&r.scope==='filesystem');
     if(!b.workset.finishedAt||!reviewScope)fail('WORK_NOT_FINISHED','先结束施工；整卡完成或本轮实际改过文件才进入 Final Review');
     if(b.coding.activeCoders.length||Object.keys(b.coding.fileClaims||{}).length||responsibilityOpen(b))fail('WORK_IN_PROGRESS','施工现场还没有收干净');
     if(input.requirementsFrozen===true&&Array.isArray(input.requirements)){
       b.workset.requirementsFrozen=true;
-      b.workset.requirements=input.requirements.map(r=>({ref:text(r&&r.ref,500),workRef:text(r&&r.workRef,200),designVersion:r&&r.designVersion==null?null:Number(r.designVersion),clauseIndex:r&&r.clauseIndex==null?null:Number(r.clauseIndex),text:text(r&&r.text,4000)})).filter(r=>r.ref&&r.workRef&&r.text);
+      b.workset.requirements=input.requirements.map(r=>({ref:text(r&&r.ref,500),workRef:text(r&&r.workRef,200),phaseId:r&&r.phaseId==null?null:Number(r.phaseId),designVersion:r&&r.designVersion==null?null:Number(r.designVersion),clauseIndex:r&&r.clauseIndex==null?null:Number(r.clauseIndex),text:text(r&&r.text,4000)})).filter(r=>r.ref&&r.workRef&&r.text);
     }
     if(input.cardRounds)b.workset.cardRounds={...b.workset.cardRounds,...input.cardRounds};
     b.workset.submittedAt=at;b.workset.submittedBy=actor;
     b.candidate={...decision('not_needed'),note:'submitted-for-final-review',at};
     openReview(b,at,ctx);
 
-  }else if(action==='card.close'){
-    // A card is finished by the piece of work that did it, not by a review of its own.
-    if(b.lane!=='card')fail('NOT_A_CARD','只有卡能被收掉');
-    if(!text(input.worksetRef,200))fail('WORKSET_REQUIRED','一张卡只能被做完它的那次施工收掉');
-    if(!['draft','plan','design','coding'].includes(b.stage))fail('BAD_STAGE','这张卡自己正在候选 / 审核里，先让它走完');
-    if((b.coding.activeCoders||[]).length)fail('CARD_BUSY','这张卡上还有人挂着文件');
-    b.closedBy={worksetRef:text(input.worksetRef,200),by:actor,at,note:text(input.note,2000)};
-    if(b.round<1)b.round=1;
-    if(!b.rounds.some(r=>r.round===b.round))archiveRound(b,'pass',at);
+  }else if(action==='phase.pass'){
+    if(b.lane!=='card'||!b.phase)fail('NOT_A_CARD','只有长期 Card 有阶段');
+    const phaseId=Number(input.phaseId||0),designVersion=Number(input.designVersion||0);
+    if(phaseId!==Number(b.phase.id)||designVersion!==Number(b.design&&b.design.version||0))fail('PHASE_CHANGED','Card 当前阶段或 Design 已变化');
+    if(b.stage==='done'||b.stage==='dropped')fail('BAD_STAGE','已结束 Card 不能被阶段验收');
+    const receipt=input.receipt&&typeof input.receipt==='object'?input.receipt:{};
+    const row={phaseId,designVersion,worksetRef:text(input.worksetRef,200)||null,at,reviewer:receipt.reviewer||actor,reviewVerdict:receipt.reviewVerdict||'pass',verification:text(receipt.verification,4000)||null,resourceRefs:clone(receipt.resourceRefs||[]),rollbackRef:receipt.rollbackRef||null,dependencyEvidence:clone(receipt.dependencyEvidence||[]),core:clone(b.core&&b.core.confirmed||null)};
+    b.phaseReceipts=[...(b.phaseReceipts||[]).filter(x=>Number(x.phaseId)!==phaseId),row];
+    b.phase={...b.phase,status:'passed',passedAt:at,passedByWorkset:row.worksetRef,designVersion};
+    b.stage='active';b.coding.activeCoders=[];b.coding.fileClaims={};b.responsibility={coding:{pending:[],unclaimed:[]},design:null,patch:null};
+
+  }else if(action==='card.finish'){
+    if(b.lane!=='card')fail('NOT_A_CARD','只有长期 Card 能结束');
+    if(b.stage!=='active'||!b.phase||b.phase.status!=='passed')fail('BAD_STAGE','整卡结束前先把当前阶段正确收口');
+    if((b.coding.activeCoders||[]).length)fail('CARD_BUSY','这张卡上还有施工占用');
+    b.closedBy={worksetRef:text(input.worksetRef,200)||null,by:actor,at,note:text(input.note||input.reason,2000)};
     b.stage='done';b.coding.fileClaims={};b.responsibility={coding:{pending:[],unclaimed:[]},design:null,patch:null};
 
   }else if(action==='fix.finish'){
@@ -599,7 +645,7 @@ function applyWorkAction(raw,action,input={},ctx={}){
       resetCodingForNextRound(b,at);
       if(b.lane==='work'&&b.workset){
         b.workset.finishedAt=null;b.workset.finishedBy=null;b.workset.submittedAt=null;b.workset.submittedBy=null;
-        b.workset.cardsDone=[];b.workset.requirementsFrozen=false;b.workset.requirements=[];b.workset.forOwner=[];
+        if(b.workset.phaseTargets.length)b.workset.lastPhaseTargets=uniq(b.workset.phaseTargets);b.workset.phaseTargets=[];b.workset.requirementsFrozen=false;b.workset.requirements=[];b.workset.forOwner=[];
       }
       b.stage='coding';
     }else{
@@ -636,7 +682,7 @@ function applyWorkAction(raw,action,input={},ctx={}){
       if(b.lane==='work'&&b.workset){
         b.workset.finishedAt=null;b.workset.finishedBy=null;
         b.workset.submittedAt=null;b.workset.submittedBy=null;
-        b.workset.cardsDone=[];b.workset.requirementsFrozen=false;b.workset.requirements=[];b.workset.forOwner=[];
+        if(b.workset.phaseTargets.length)b.workset.lastPhaseTargets=uniq(b.workset.phaseTargets);b.workset.phaseTargets=[];b.workset.requirementsFrozen=false;b.workset.requirements=[];b.workset.forOwner=[];
       }
       b.stage='coding';
     }else if(reviewComplete(b)){
@@ -680,8 +726,65 @@ function applyWorkAction(raw,action,input={},ctx={}){
   return normalizeWorkBody(b);
 }
 
+function currentPhaseDesign(raw){
+  const b=raw&&raw.schema===WORK_SCHEMA?raw:normalizeWorkBody(raw);
+  if(b.lane!=='card'||TERMINAL.has(String(b.stage||''))||!b.design)return null;
+  return b.design;
+}
+
+
+function buildExecutionReceipt(node,{kind=null,linkedCards=[],linkedCircles=[],log='',verification='',rollback=null,at=null}={}){
+  const b=normalizeWorkBody(node&&node.body||{schema:WORK_SCHEMA,stage:'done'});
+  const k=kind||(b.lane==='fix'?'fix':'workset');
+  const finishedAt=String(at||node&&node.updatedAt||new Date().toISOString());
+  const parts=Object.entries(b.coding&&b.coding.parts||{});
+  const partLogs=parts.map(([,p])=>text(p&&p.log,8000)).filter(Boolean);
+  const partVers=parts.map(([,p])=>text(p&&p.verification,4000)).filter(Boolean);
+  const resources=uniq((b.resourceRefs||[]).map(r=>r&&r.id).filter(Boolean));
+  if(k==='fix'){
+    const fp=parts[0]&&parts[0][1]&&parts[0][1].fixProof||{};
+    return {
+      kind:'fix',
+      fixRef:String(node&&node.id||''),
+      title:text(node&&node.title,300),
+      broken:text(b.fix&&b.fix.broken,1000),
+      expected:text(b.fix&&b.fix.evidence,2000),
+      linkedCards:uniq(linkedCards),
+      linkedCircles:uniq(linkedCircles),
+      actor:String((b.coding&&b.coding.roundCoders&&b.coding.roundCoders[0])||node&&node.creatorActor||''),
+      startedAt:b.fix&&b.fix.openedAt||node&&node.createdAt||null,
+      finishedAt,
+      touchedResources:resources,
+      verification:text(verification||fp.failingTest||partVers.join('；'),4000)||null,
+      rollback:text(rollback||fp.backup,1000)||null,
+      log:text(log||partLogs.join('\n'),12000),
+      result:b.stage==='dropped'?'dropped':'fixed'
+    };
+  }
+  const rev=b.review&&b.review.all||null;
+  return {
+    kind:'workset',
+    worksetRef:String(node&&node.id||''),
+    title:text(node&&node.title,300),
+    goal:text(b.workset&&b.workset.goal,2000),
+    cards:uniq(linkedCards.length?linkedCards:(b.workset&&b.workset.cards||[])),
+    phaseTargets:uniq(b.workset&&b.workset.phaseTargets||[]),
+    areas:uniq(b.workset&&b.workset.areas||[]),
+    actors:uniq(b.coding&&b.coding.roundCoders||[]),
+    startedAt:node&&node.createdAt||null,
+    finishedAt,
+    touchedResources:resources,
+    verification:text(verification||partVers.join('；'),4000)||null,
+    reviewer:rev&&rev.by||null,
+    reviewVerdict:rev&&rev.status||null,
+    rollback:text(rollback,1000)||null,
+    log:text(log||partLogs.join('\n'),12000),
+    result:b.stage==='dropped'?'dropped':'done'
+  };
+}
+
 module.exports={
-  WORK_SCHEMA,STAGES,CONTENT_KEYS,designSections,designText,
+  WORK_SCHEMA,STAGES,CONTENT_KEYS,designSections,designText,currentPhaseDesign,buildExecutionReceipt,
   DECISION_ACTIONS,AI_ACTIONS,SHARED_ACTIONS,
   createWorkBody,normalizeWorkBody,applyWorkAction,participated
 };
