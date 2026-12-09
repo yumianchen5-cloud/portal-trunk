@@ -18,15 +18,15 @@ PortalTrunk 是从我每天用的工作台里拆出来的。它给每件事留�
 
 把 PortalTrunk 装在一台能持续运行的 Linux 机器上。你拿手机聊天时不用守在电脑前，后台还是需要这台机器。安装需要 Node.js 20+、Landlock ABI 3+、C 编译器（`cc`）和 `flock`。
 
-第一次拿一个测试项目试。进入下载的 PortalTrunk 目录，把下面两个路径换成你的：一个是给 AI 用的项目目录，另一个是给 PortalTrunk 存工作记录的目录。后者放在项目目录外。
+用普通用户通过 SSH 进入下载的 PortalTrunk 目录，运行：
 
 ```sh
-export PORTAL_TRUNK_WORKSPACE=/path/to/test-project
-export PORTAL_TRUNK_DATA=/path/outside/test-project/portal-trunk-state
-npm ci
-node cli.js init
-node cli.js serve
+./install.sh
 ```
+
+直接回车会给你一个空白测试项目，也可以输入要给 AI 用的项目路径。脚本会装好依赖、启动工作台，并在第一次初始化时显示管理 token。它只显示一次，记得单独存好。以后再跑同一条命令，原来的项目、记录和 token 都保留。不想回答提示，可以用 `--workspace 项目路径 --data 项目之外的数据路径` 直接指定。
+
+这条命令在当前 SSH 窗口里运行，断开 SSH 就会停。想让手机随时能用，可以让服务器已有的服务管理器用同一个普通用户持续运行 `node cli.js serve`，把安装时显示的项目和数据路径分别设成 `PORTAL_TRUNK_WORKSPACE` 和 `PORTAL_TRUNK_DATA`。安装器不会创建系统服务、开放防火墙或配置域名。
 
 ### 2. 打开网页，给 AI 建个身份
 
@@ -40,11 +40,13 @@ node cli.js serve
 
 #### App 要填网址，或准备从手机上用
 
-用一台单独的 Linux 实例，只放你想让 AI 做事的项目。沿用刚才的项目路径和数据路径，把远程连接开起来：
+用一台单独的 Linux 实例，只放你想让 AI 做事的项目。按 Ctrl+C 停掉刚才的前台工作台，这次加上远程连接再启动。如果之前指定了 `--data`，这里继续用同一个数据路径：
 
 ```sh
-PORTAL_TRUNK_MCP_PORT=4318 npm start
+PORTAL_TRUNK_MCP_PORT=4318 ./install.sh
 ```
+
+如果是交给服务管理器跑，就给已有服务设置 `PORTAL_TRUNK_MCP_PORT=4318` 再重启。这个端口还是只在服务器本机监听。
 
 在自己的 HTTPS 代理里，**只把 `/mcp` 转发到 `http://127.0.0.1:4318/mcp`**。工作台和管理接口留在私有连接里。转发时保留 `Authorization`，把上游 `Host` 设成 `127.0.0.1:4318`。如果你已经有 Nginx 的 HTTPS 配置，可以在对应的 `server` 里加：
 

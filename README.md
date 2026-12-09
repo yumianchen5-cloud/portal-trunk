@@ -18,15 +18,15 @@ PortalTrunk grew out of the workbench I use every day. It gives each job a place
 
 Install PortalTrunk on a Linux machine that can stay on. You don't have to sit at a computer to use it, but that machine still does the work. You'll need Node.js 20+, Landlock ABI 3+, a C compiler (`cc`), and `flock`.
 
-Start with a test project. In the PortalTrunk directory, replace the two paths below. The first is the project your AI should see. The second holds PortalTrunk's records and must be outside that project.
+From the PortalTrunk checkout, connect by SSH as a regular Linux user and run:
 
 ```sh
-export PORTAL_TRUNK_WORKSPACE=/path/to/test-project
-export PORTAL_TRUNK_DATA=/path/outside/test-project/portal-trunk-state
-npm ci
-node cli.js init
-node cli.js serve
+./install.sh
 ```
+
+Press Enter for a fresh test workspace, or enter the path to a project you want your AI to see. Setup installs the dependencies, shows the management token once, and starts the workbench. Save that token somewhere private. Run the same command again to keep your project, records, and tokens. To choose paths without a prompt, pass `--workspace /path/to/project --data /path/outside/project`.
+
+This command runs in front of you: closing SSH stops it. For access after logout, use your server's existing service manager to keep `node cli.js serve` running as the same regular Linux user, with the `PORTAL_TRUNK_WORKSPACE` and `PORTAL_TRUNK_DATA` paths printed by setup. The installer does not create services, change firewalls, or configure domains.
 
 ### 2. Open the workbench and set up an AI identity
 
@@ -40,11 +40,13 @@ Under **Identity & permissions**, create an identity for your AI, give it the pe
 
 #### If your AI app asks for a URL, including for phone use
 
-On a dedicated Linux instance that contains only the project you want to share with the AI, start PortalTrunk with the remote connector enabled. Keep the same project and data paths you used at setup:
+On a dedicated Linux instance that contains only the project you want to share with the AI, stop the foreground workbench with Ctrl+C and start it again with the remote connector enabled. Use the same `--data` argument if you chose a custom data directory:
 
 ```sh
-PORTAL_TRUNK_MCP_PORT=4318 npm start
+PORTAL_TRUNK_MCP_PORT=4318 ./install.sh
 ```
+
+If you run PortalTrunk through a service manager instead, set `PORTAL_TRUNK_MCP_PORT=4318` on that existing service and restart it. Neither command exposes a public port.
 
 Point your HTTPS proxy at `http://127.0.0.1:4318/mcp`. Forward **only** `/mcp`; leave the workbench and its management API private. Keep the `Authorization` header and set the upstream `Host` to `127.0.0.1:4318`. For example, inside an existing Nginx HTTPS server block:
 

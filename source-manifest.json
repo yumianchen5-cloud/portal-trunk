@@ -238,9 +238,24 @@
       "sha256": "0e7ce72b59efa584f493fe56b42fa673c90cb7c8e852f8300fc2a696dd9a5ed5"
     },
     {
+      "source": "packages/portal-trunk/install.sh",
+      "release": "install.sh",
+      "sha256": "d816d5cfb0edaeffb7e2e7058e24860e798f116df1d614d4624b12970dc85157"
+    },
+    {
+      "source": "packages/portal-trunk/install.js",
+      "release": "install.js",
+      "sha256": "0ef2942cebbc5c63caf89e0c61785ebeeb2b03760ceb814f8ee8688d69c6a02b"
+    },
+    {
       "source": "packages/portal-trunk/demo.js",
       "release": "demo.js",
       "sha256": "ab9478779ef2e8d4486fe77b2502f4ccf461243c0598a0d20ea88a61c9763b39"
+    },
+    {
+      "source": "packages/portal-trunk/test/installer-regression.js",
+      "release": "test/installer-regression.js",
+      "sha256": "70b81563b258f57e8c3beb6a0ea292f5876bc2094f1105cbadbc7f8e6cf48206"
     },
     {
       "source": "packages/portal-trunk/test/release-regression.js",
@@ -255,12 +270,12 @@
     {
       "source": "packages/portal-trunk/README.md",
       "release": "README.md",
-      "sha256": "2e130374e955e89335db29a54d48a19b6dfe3ac564cddafb4004c610c18109fe"
+      "sha256": "a967b6af390ff06037ef2e8ab8c72825839dcc1bccd21e11af855c10ae8185f1"
     },
     {
       "source": "packages/portal-trunk/README.zh-CN.md",
       "release": "README.zh-CN.md",
-      "sha256": "b8c5b9fd701f9cead53b79950b2150f51c69165070473765c737965c88d61a85"
+      "sha256": "aac274ff846eac31c815b89e1a74e35bf7ebf3b91a306b820d02af14dc0ca0e5"
     },
     {
       "source": "packages/portal-trunk/SKILL.md",
