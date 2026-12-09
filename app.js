@@ -195,9 +195,10 @@ function createPortalTrunk({dataDir,workspaceSource,jail,agentRunner=null,dshRun
     }
     throw fail('ACTION_INVALID','Unknown action: '+action);
   }
-  async function close(){
-    if(R){for(const run of R.list({limit:1000}).filter(run=>['queued','running','stopping'].includes(run.status))){try{await R.abort(run.id,{actorId:run.actorId,reason:'server shutdown'});}catch(error){if(error.code!=='RUN_NOT_RUNNING')throw error;}}}
-    shared.close();
+  async function close({stopRuns=true}={}){
+    try{
+      if(stopRuns&&R){for(const run of R.list({limit:1000}).filter(run=>['queued','running','stopping'].includes(run.status))){try{await R.abort(run.id,{actorId:run.actorId,reason:'server shutdown'});}catch(error){if(error.code!=='RUN_NOT_RUNNING')throw error;}}}
+    }finally{shared.close();}
   }
   return Object.freeze({initialize,authenticate,authenticateRemoteAi,call,close,workspace,dataDir:data,capabilities:publicCapabilities});
 }

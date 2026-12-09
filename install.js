@@ -61,6 +61,10 @@ function port(name, fallback) {
   return value ? String(Number(value)) : '';
 }
 
+function requireDirectory(label, directory) {
+  if (fs.statSync(directory, { throwIfNoEntry: false })?.isDirectory() === false) throw Error(label + ' must be a directory: ' + directory);
+}
+
 async function main() {
   const opts = options(process.argv.slice(2));
   if (opts.help) { console.log(help); return; }
@@ -72,6 +76,7 @@ async function main() {
   friendly('flock', ['--version'], 'Install flock (usually part of util-linux).');
 
   const data = canonical(opts.data || process.env.PORTAL_TRUNK_DATA || path.join(checkout, '.portal-trunk'));
+  requireDirectory('Data', data);
   const settings = path.join(data, 'setup-workspace.json');
   const saved = fs.existsSync(settings) ? JSON.parse(fs.readFileSync(settings, 'utf8')) : null;
   if (saved && (typeof saved.workspace !== 'string' || !path.isAbsolute(saved.workspace))) throw Error('The saved workspace is invalid: ' + settings);
@@ -90,6 +95,7 @@ async function main() {
   if (relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))) {
     throw Error('Choose a data directory outside the workspace.');
   }
+  requireDirectory('Project', workspace);
   const web = port('PORTAL_TRUNK_PORT', '4317'), mcp = port('PORTAL_TRUNK_MCP_PORT', '');
   if (mcp && web === mcp) throw Error('The workbench and remote MCP need different loopback ports.');
   const env = { ...process.env, PORTAL_TRUNK_DATA: data, PORTAL_TRUNK_WORKSPACE: workspace, PORTAL_TRUNK_PORT: web, PORTAL_TRUNK_MCP_PORT: mcp };
@@ -107,15 +113,14 @@ async function main() {
   }
   const probe = run(launcher, ['/', '--', 'true']);
   if (probe.status !== 0) throw Error('Linux isolation is unavailable: ' + probe.stderr.trim());
-  fs.mkdirSync(data, { recursive: true, mode: 0o700 });
-  if (!saved) fs.writeFileSync(settings, JSON.stringify({ workspace }) + '\n', { mode: 0o600, flag: 'wx' });
-  const init = run(process.execPath, [cli, 'init'], { env });
-  if (init.status === 0) {
+  const init = run(process.execPath, [cli, 'init', '--record-setup-workspace'], { env });
+  if (init.stdout.trim()) {
     const token = JSON.parse(init.stdout).tokens.human;
     console.log('\nSave this Human management token now (shown only once):\n' + token + '\n');
-  } else if (/^ALREADY_INITIALIZED:/.test(init.stderr)) {
+  }
+  if (/^ALREADY_INITIALIZED:/.test(init.stderr)) {
     console.log('Using the existing workbench and tokens. No token was issued.');
-  } else {
+  } else if (init.status !== 0) {
     throw Error(init.stderr.trim() || 'PortalTrunk initialization failed.');
   }
   fs.writeFileSync(stampFile, digest, { mode: 0o600 });

@@ -215,7 +215,7 @@
     {
       "source": "packages/portal-trunk/app.js",
       "release": "app.js",
-      "sha256": "59569f97cd5f0c3f7e8a358fe26aa9ca68d20b2ec9bfc5bd809cc03191a4b146"
+      "sha256": "8594eed071129a8975a833fcd78d51c8fd0490a541b376f9e1227d4357f6e76d"
     },
     {
       "source": "packages/portal-trunk/http.js",
@@ -230,7 +230,7 @@
     {
       "source": "packages/portal-trunk/cli.js",
       "release": "cli.js",
-      "sha256": "c00932d7a41ede7ff219ac53041d98aca6a74fb799e028d19f45e872ba45b2cf"
+      "sha256": "fcd0ae376eaf9e8f1351c8c901968b023ec8b766aa8656c7a4ba71c4f5f6e3aa"
     },
     {
       "source": "packages/portal-trunk/build-jail.js",
@@ -245,7 +245,7 @@
     {
       "source": "packages/portal-trunk/install.js",
       "release": "install.js",
-      "sha256": "0ef2942cebbc5c63caf89e0c61785ebeeb2b03760ceb814f8ee8688d69c6a02b"
+      "sha256": "5fd87174dd79b555be6725e2b6518316aff301230d8642a03058cbd168f6b84a"
     },
     {
       "source": "packages/portal-trunk/demo.js",
@@ -255,7 +255,7 @@
     {
       "source": "packages/portal-trunk/test/installer-regression.js",
       "release": "test/installer-regression.js",
-      "sha256": "70b81563b258f57e8c3beb6a0ea292f5876bc2094f1105cbadbc7f8e6cf48206"
+      "sha256": "1252e48e116619439895323aa3eea3210df251a1e2017328de97a3c302492a9f"
     },
     {
       "source": "packages/portal-trunk/test/release-regression.js",

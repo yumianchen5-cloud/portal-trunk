@@ -31,7 +31,7 @@ async function freePort() {
 async function main() {
   clone('clone', '--quiet', '--local', '--no-hardlinks', base, checkout);
   // Copy only the authorized test fixture modifications over the clean clone.
-  for (const file of ['install.sh', 'install.js']) fs.copyFileSync(path.join(base, file), path.join(checkout, file));
+  for (const file of ['app.js', 'cli.js', 'install.sh', 'install.js']) fs.copyFileSync(path.join(base, file), path.join(checkout, file));
   fs.chmodSync(path.join(checkout, 'install.sh'), 0o755);
   assert(!fs.existsSync(path.join(checkout, 'node_modules')));
   const web = await freePort();
@@ -77,7 +77,29 @@ async function main() {
     assert(r.ok, 'workbench API returned ' + r.status);
     return (await r.json()).result;
   }
+  function local(args, token = '') {
+    return spawnSync(process.execPath, args, {
+      cwd: checkout, encoding: 'utf8', timeout: 15000,
+      env: { ...env, PORTAL_TRUNK_DATA: state, PORTAL_TRUNK_WORKSPACE: workspace, PORTAL_TRUNK_TOKEN: token }
+    });
+  }
+  function record(id) {
+    return fs.readFileSync(path.join(state, 'execution', 'runs', id + '.json'), 'utf8');
+  }
+  async function blockedPort(port, test) {
+    const listener = net.createServer();
+    await new Promise((resolve, reject) => listener.once('error', reject).listen(port, '127.0.0.1', resolve));
+    try { await test(); }
+    finally { await new Promise(resolve => listener.close(resolve)); }
+  }
   try {
+    const wrong = path.join(tmp, 'not a project folder');
+    fs.writeFileSync(wrong, 'a regular file');
+    const invalid = start(['--workspace', wrong, '--data', state]);
+    assert.equal(await invalid.done, 1);
+    assert.match(invalid.err, /Project must be a directory/);
+    assert(!fs.existsSync(path.join(state, 'setup-workspace.json')), 'invalid project cannot bind the state directory');
+
     const first = start(['--workspace', workspace, '--data', state]);
     await ready(first);
     const token = /shown only once\):\n([A-Za-z0-9_-]+)\n/.exec(first.out)?.[1];
@@ -88,18 +110,75 @@ async function main() {
     await api(token, 'identity.act', { action: 'create', params: { id: 'setup-ai', displayName: 'Setup AI', roomId: 'meeting', tier: 'all' } });
     const ai = (await api(token, 'identity.act', { action: 'key.issue', params: { id: 'setup-ai' } })).secretOnce.value;
     await api(ai, 'work', { action: 'item_create', title: 'Installed fixture' });
+    const running = await api(ai, 'work', { action: 'execute', execution: { task: 'sleep 90' } });
+    assert.equal(running.status, 'running');
+    const concurrent = start(['--data', state]);
+    assert.equal(await concurrent.done, 1);
+    assert.match(concurrent.err, /STORE_LOCKED/);
+    assert.equal((await api(ai, 'work', { action: 'run_read', execution: { run_id: running.id } })).run.status, 'running');
     await assert.rejects(() => fetch(endpoint));
     await stop(first, 'SIGHUP');
     await assert.rejects(() => fetch(url));
+    const interrupted = JSON.parse(record(running.id));
+    assert.equal(interrupted.status, 'interrupted', 'the service which owns the task still stops it on shutdown');
+    assert.equal(interrupted.stop.confirmed, true);
+
+    const queued = local(['cli.js', 'call', 'work', JSON.stringify({ action: 'execute', execution: { task: 'printf queued', start: false } })], ai);
+    assert.equal(queued.status, 0, queued.stderr);
+    const queuedId = JSON.parse(queued.stdout).id;
+    assert.equal(JSON.parse(record(queuedId)).status, 'queued', 'one-shot CLI may leave an explicitly queued task for later');
+    // Simulate a previous owner exiting while a normal agent run had no
+    // result. There is no child process or external runner behind the fixture.
+    const abandoned = local(['-e', [
+      'const {createPortalTrunk}=require("./app");',
+      'const app=createPortalTrunk({dataDir:process.env.PORTAL_TRUNK_DATA,workspaceSource:process.env.PORTAL_TRUNK_WORKSPACE,agentRunner:{start:()=>new Promise(()=>{})}});',
+      'app.call(process.env.PORTAL_TRUNK_TOKEN,"work",{action:"execute",execution:{executor:"agent",task:"pending agent fixture"}}).then(run=>console.log(JSON.stringify(run)),error=>{console.error(error);process.exitCode=1;});'
+    ].join('\n')], ai);
+    assert.equal(abandoned.status, 0, abandoned.stderr);
+    const abandonedId = JSON.parse(abandoned.stdout).id;
+    assert.equal(JSON.parse(record(abandonedId)).status, 'running');
+    const preserved = [queuedId, abandonedId].map(record);
+    const existing = local(['cli.js', 'init']);
+    assert.equal(existing.status, 1);
+    assert.match(existing.stderr, /ALREADY_INITIALIZED/);
+    const identity = local(['cli.js', 'call', 'identity.read'], ai);
+    assert.equal(identity.status, 0, identity.stderr);
+    const badMcp = local(['cli.js', 'mcp'], 'incorrect test token');
+    assert.equal(badMcp.status, 1);
+    assert.match(badMcp.stderr, /UNAUTHORIZED/);
+    for (const [port, enableMcp] of [[web, false], [mcp, true]]) {
+      await blockedPort(port, async () => {
+        const collision = start(['--data', state], enableMcp);
+        assert.equal(await collision.done, 1);
+        assert.match(collision.err, /EADDRINUSE/);
+        assert(!collision.out.includes(token));
+      });
+    }
+    assert.deepEqual([queuedId, abandonedId].map(record), preserved, 'maintenance, failed init and failed service startup must not rewrite existing run records');
 
     const second = start(['--data', state]);
     await ready(second);
     assert.match(second.out, /Using the existing workbench and tokens/);
     assert(!second.out.includes(token) && !second.out.includes('shown only once'));
-    assert((await api(token, 'state')).work.some(c => c.title === 'Installed fixture'));
+    const restored = await api(token, 'state');
+    assert(restored.work.some(c => c.title === 'Installed fixture'));
+    assert.equal(restored.runs.find(run => run.id === queuedId).status, 'queued');
+    assert.equal(restored.runs.find(run => run.id === abandonedId).status, 'lost', 'only a real run access recovers the interrupted owner’s record');
     assert.equal((await api(ai, 'state')).actor, 'setup-ai');
     assert.equal(fs.readFileSync(path.join(workspace, 'fixture.txt'), 'utf8'), 'selected workspace preserved');
     await stop(second);
+
+    const gated = local(['cli.js', 'call', 'work', JSON.stringify({ action: 'execute', execution: { steps: [
+      { id: 'approval', kind: 'gate' }, { id: 'next', kind: 'task', task: 'printf after-gate' }
+    ] } })], ai);
+    assert.equal(gated.status, 0, gated.stderr);
+    const gateRun = JSON.parse(gated.stdout).run;
+    assert.equal(gateRun.status, 'waiting');
+    const continued = local(['cli.js', 'call', 'work', JSON.stringify({ action: 'run_control', execution: { run_id: gateRun.id, op: 'advance' } })], ai);
+    assert.equal(continued.status, 0, continued.stderr);
+    const continuedRun = JSON.parse(continued.stdout);
+    assert.equal(continuedRun.id, gateRun.id);
+    assert.equal(continuedRun.status, 'succeeded', 'local CLI waits before disposing a newly scheduled continuation');
 
     const remote = start(['--data', state], true);
     await ready(remote);
@@ -126,7 +205,7 @@ async function main() {
     const file = await api(ai, 'workspace.call', { tool: 'read_file', args: { path: 'fixture.txt' } });
     assert.match(file.detailText, /selected workspace preserved/);
     await stop(managed);
-    console.log('installer-regression: clean install, retained tokens/card/workspace, foreground HUP/stop, opt-in MCP, existing CLI service entry PASS');
+    console.log('installer-regression: failed setup retry, retained workspace/credentials/cards/runs, failed-listener cleanup, foreground owner shutdown, CLI continuation, opt-in MCP and existing CLI service entry PASS');
   } finally {
     for (const session of sessions) await stop(session);
   }
