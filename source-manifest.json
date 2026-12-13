@@ -270,12 +270,27 @@
     {
       "source": "packages/portal-trunk/README.md",
       "release": "README.md",
-      "sha256": "a967b6af390ff06037ef2e8ab8c72825839dcc1bccd21e11af855c10ae8185f1"
+      "sha256": "6ad05c0d9ce4b1dd830960d8bf4100fcda7f9a258796601d56e29f8d745153f0"
     },
     {
       "source": "packages/portal-trunk/README.zh-CN.md",
       "release": "README.zh-CN.md",
-      "sha256": "aac274ff846eac31c815b89e1a74e35bf7ebf3b91a306b820d02af14dc0ca0e5"
+      "sha256": "8795e1ba61b21ae27cc805d1b1e9e79548dbf7813439363ed774f377fbd04a1a"
+    },
+    {
+      "source": "packages/portal-trunk/SETUP.md",
+      "release": "SETUP.md",
+      "sha256": "4a98a48e954545ee094115d3764153478950d18f33c8f882eff94b345bf2a302"
+    },
+    {
+      "source": "packages/portal-trunk/SETUP.zh-CN.md",
+      "release": "SETUP.zh-CN.md",
+      "sha256": "9ffd29f6e47c73ea54248a0efa09b3c917c95c629934788a5bf56893f97293e4"
+    },
+    {
+      "source": "packages/portal-trunk/AI-SETUP.md",
+      "release": "AI-SETUP.md",
+      "sha256": "7d4e87920e1d5a90588da4462990c64ae0238d8d74bb6594335f219ba405bf3a"
     },
     {
       "source": "packages/portal-trunk/SKILL.md",
@@ -323,6 +338,16 @@
       "sha256": "53bc26e5c5e9d3a912432c547e5bd35e5c528374afe79af8a30652e5a20c968c"
     },
     {
+      "source": "packages/portal-trunk/web/handoff-zh.png",
+      "release": "web/handoff-zh.png",
+      "sha256": "fb3634bbce46e25468971d9f5528547c85955d9d7034d15083391dba0b6ec646"
+    },
+    {
+      "source": "packages/portal-trunk/web/handoff.png",
+      "release": "web/handoff.png",
+      "sha256": "2d7b44b169df1fdafd3d2bb138553e00e5390c18e7691e086d9a42d2438a53cc"
+    },
+    {
       "source": "packages/portal-trunk/web/index.html",
       "release": "web/index.html",
       "sha256": "63d4c3c20207e222d1b1253553c9b3c983aed2838187901c8473db8c332f3a15"
@@ -335,7 +360,12 @@
     {
       "source": "packages/portal-trunk/web/workbench-demo.png",
       "release": "web/workbench-demo.png",
-      "sha256": "da896399ae848cf2c61c592f24b305a20524e2aa29e32d2fc409a821252f63ca"
+      "sha256": "12183433f520634bf431d5cdfd2d9944f821f20d4cbd28e2a9e79abcd2e48ae8"
+    },
+    {
+      "source": "packages/portal-trunk/web/workbench-zh.png",
+      "release": "web/workbench-zh.png",
+      "sha256": "00326a153f4e54fc31a8053c97d185475c052d450b8eb3891eab8159f9b9924b"
     }
   ]
 }

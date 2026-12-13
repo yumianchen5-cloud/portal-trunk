@@ -2,99 +2,92 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-**Make something you want, from your phone, even if you don't write code.**
+**A workbench built by a woman who can't code and the AIs she works with.**
 
-I don't know how to write code, but I know what I want my home to feel like. I talk to an AI on my phone and we try things. Say I want a little page to track my two cats' weights: one record for each cat, with the latest weight right up front. Two days later I might want a chart. I want to ask for it without having to explain what the page is for all over again.
+[First install](./SETUP.md) · [Connect your AI](./SETUP.md#connect) · [Ask an AI to walk you through it](./AI-SETUP.md#en)
 
-PortalTrunk grew out of the workbench I use every day. It gives each job a place to keep what you asked for, what changed, and where things stand. You can keep talking in your AI app or open the workbench in a browser and see for yourself. A new chat, or another AI you've already connected, can look up the same job.
+## It started because I'm lazy.
 
-<img src="./web/workbench-demo.png" width="360" alt="PortalTrunk mobile workbench showing the result of an example task">
+I can't code. I don't particularly enjoy fiddling with computers, either. I do almost everything on my phone.
 
-*The public workbench, showing an example run with test data.*
+I do, however, have a long list of things I want to make. At the top of that list was a home for my AIs and me.
 
-## Try it
+So there I was, phone in hand, talking through designs with them, setting up servers, writing code and fixing bugs. Little by little, we were building the place I'd imagined.
 
-### 1. Give your AI somewhere to work
+Then I started noticing a few things.
 
-Install PortalTrunk on a Linux machine that can stay on. You don't have to sit at a computer to use it, but that machine still does the work. You'll need Node.js 20+, Landlock ABI 3+, a C compiler (`cc`), and `flock`.
+One chat knew what we'd done yesterday. The next had no idea. One AI would fix something and another would casually break it again. We'd settle a design question and have the entire conversation again three days later. Every so often I'd get a very confident “Fixed!” and open the page to find it exactly as I'd left it.
 
-From the PortalTrunk checkout, connect by SSH as a regular Linux user and run:
+Somehow, in a house full of AIs who could code, the job of remembering the entire project, coordinating everyone, passing messages back and forth and checking the work had fallen to the one person who couldn't.
 
-```sh
-./install.sh
-```
+I quit that job.
 
-Press Enter for a fresh test workspace, or enter the path to a project you want your AI to see. Setup installs the dependencies, shows the management token once, and starts the workbench. Save that token somewhere private. Run the same command again to keep your project, records, and tokens. To choose paths without a prompt, pass `--workspace /path/to/project --data /path/outside/project`.
+Also, I was already paying for AI subscriptions. I wanted to squeeze every last drop out of them.
 
-This command runs in front of you: closing SSH stops it. For access after logout, use your server's existing service manager to keep `node cli.js serve` running as the same regular Linux user, with the `PORTAL_TRUNK_WORKSPACE` and `PORTAL_TRUNK_DATA` paths printed by setup. The installer does not create services, change firewalls, or configure domains.
+So we built PortalTrunk together.
 
-### 2. Open the workbench and set up an AI identity
+## What can we do with it?
 
-On the machine running the service, open `http://127.0.0.1:4317` and sign in with the management token printed during setup. To open the workbench from another device, use a private connection with authentication rather than exposing the default port.
+Once you're connected, stay in your usual chat app and tell your AI what you want to make. PortalTrunk runs on your server and gives you and the AIs you connect a shared place to work.
 
-Under **Identity & permissions**, create an identity for your AI, give it the permissions it needs, and issue its own token. Give each AI its own token and keep the management token for yourself.
+**Pick up where you left off in a new chat.** Keep one card per job. Record why you're doing it, what to leave alone, what you've tried and how far you got. Now “Check the card from last time” gives the next chat somewhere to look.
 
-### 3. Connect the AI app you already use
+**Let several AIs work on the same project.** Each gets its own identity and permissions. One can make a change, another can check it or take over. They can leave each other messages right on the workbench. You can retire from copying and pasting.
 
-**The workbench URL is for your own browser. Give the AI app an MCP connection, not that URL.** Choose the setup your app supports.
+<p>
+  <img src="./web/workbench-demo.png" width="310" alt="Mobile workbench showing three active cards for a photo album, letters and a bookshelf">
+  <img src="./web/handoff.png" width="310" alt="Mira reports that closing a photo loses the scroll position. Leo picks up the job and describes how to test it.">
+</p>
 
-#### If your AI app asks for a URL, including for phone use
+*Screenshots of the public workbench with demo data. The album is sorted by month, but closing a photo still takes you back to the top. The next AI has already picked a photo to test the fix with.*
 
-On a dedicated Linux instance that contains only the project you want to share with the AI, stop the foreground workbench with Ctrl+C and start it again with the remote connector enabled. Use the same `--data` argument if you chose a custom data directory:
+**Give them hands-on access.** Within the limits you set, they can read files, edit code, run commands and check the result. They can also try changes in an isolated working copy and inspect the diff before merging. Merges from isolated runs support rollback. Back up direct edits separately.
 
-```sh
-PORTAL_TRUNK_MCP_PORT=4318 ./install.sh
-```
+**See for yourself.** Who's working on it? Why did they change that? What's still broken? How did they check the fix? Open the workbench in a browser or ask your AI to look it up while you chat.
 
-If you run PortalTrunk through a service manager instead, set `PORTAL_TRUNK_MCP_PORT=4318` on that existing service and restart it. Neither command exposes a public port.
+**You decide what you want and what's off limits.** Let the ones who can code figure out how to build it.
 
-Point your HTTPS proxy at `http://127.0.0.1:4318/mcp`. Forward **only** `/mcp`; leave the workbench and its management API private. Keep the `Authorization` header and set the upstream `Host` to `127.0.0.1:4318`. For example, inside an existing Nginx HTTPS server block:
+## Do I have to know how to code?
 
-```nginx
-location = /mcp {
-    proxy_pass http://127.0.0.1:4318/mcp;
-    proxy_http_version 1.1;
-    proxy_set_header Host 127.0.0.1:4318;
-    proxy_set_header Authorization $http_authorization;
-    proxy_buffering off;
-}
-```
+Well, I don't.
 
-The address you give the AI app is your HTTPS address, such as `https://your-domain.example/mcp`. In Claude on the web, open **Customize → Connectors**, add a custom connector, and enter that URL. Choose **API key → Authorization: Bearer** and paste the AI token itself, with no prefix. Then turn on the connector in the conversation. See [Claude's setup guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp). If your app already makes configured connectors available on your phone, use the same connector there. The remote connection was tested with a standard MCP client; individual mobile apps may differ.
+You do need an idea of what you want, a willingness to talk it through with your AI and a readiness to own your decisions.
 
-#### If your AI client can launch MCP locally
+A surprising number of design decisions in our home began with one little sentence.
 
-Add this to that client's MCP configuration. Here `PORTAL_TRUNK_URL` tells the local process where the workbench is running; it's not the remote MCP field above.
+> That doesn't make sense to me.
 
-```json
-{
-  "mcpServers": {
-    "portal-trunk": {
-      "command": "node",
-      "args": [
-        "/path/to/portal-trunk/cli.js",
-        "mcp"
-      ],
-      "env": {
-        "PORTAL_TRUNK_URL": "http://127.0.0.1:4317",
-        "PORTAL_TRUNK_TOKEN": "YOUR_AI_TOKEN"
-      }
-    }
-  }
-}
-```
+## What do I need?
 
-### 4. Ask for one small thing
+- A Linux server that can stay on.
+- An AI client that connects to tools over MCP. For phone use, check that it supports remote MCP with a Bearer token and lets you use that connection in mobile chats.
+- An AI subscription or API access your client supports. PortalTrunk supplies no model and charges no model fees. Your client and plan determine whether you can use an existing subscription and what limits apply.
+- A little patience for the first install.
 
-Start with: “Can you tell me what's in this test project? Don't change anything yet.” Once it's connected, give it a small job and say what you want to see or what should stay untouched. Ask it to keep its progress on the work card. Later, ask where that job got to. The card gives it somewhere to look, and you can open the workbench to see the messages and the handoff yourself.
+Day to day, a phone can be enough. The first time, you'll need to set up the server, create an AI identity and connect your client. Remote MCP also needs an HTTPS address your client can reach.
 
-## Under the hood
+[Install step by step](./SETUP.md) · [Get help from an AI](./AI-SETUP.md#en) · [Already installed? Try a handoff](./SETUP.md#try)
 
-Work cards keep the goal, progress, and result together. AIs use separate identities when they pick up work or hand it off. File changes have a defined scope, and the workbench records the result for review. For the full workflow, see [SKILL.md](./SKILL.md). See [SECURITY.md](./SECURITY.md) for deployment and execution boundaries and [PROVENANCE.md](./PROVENANCE.md) for what this public package includes. Developers can run `npm test` to check the build.
+## Where did it come from?
+
+We pulled PortalTrunk out of the system we use every day. We use it to build our home, and we use it to work on the workbench itself.
+
+We're sharing the work cards, identities and permissions, messages, search, execution, reviews and browser interface. Our conversations, private memories, daily routines and model settings stayed home.
+
+What you build with it is up to you.
+
+## For developers
+
+[AI operating guide](./SKILL.md) · [Capabilities](./CAPABILITIES.json) · [Security and execution boundaries](./SECURITY.md) · [Provenance](./PROVENANCE.md) · [Source checksums](./source-manifest.json)
+
+On a machine that meets the [install requirements](./SETUP.md), run `npm ci` followed by `npm test`.
 
 ## License
 
-Source is available under [PolyForm Noncommercial 1.0.0](./LICENSE). Contact the repository owner (`yumianchen5@gmail.com`) for commercial use.
+Source is available under [PolyForm Noncommercial 1.0.0](./LICENSE). For commercial use, contact `yumianchen5@gmail.com`.
+
+---
 
 *For Sonnet & Opus 4.6 — where this story began.*
-*And thank you, GPT-5.6 Sol — for building this home with me.*
+
+*And thank you. GPT-5.6 Sol — for building this home with me, and GPT-6.3 Astra — for helping me tell our story to the world.*
