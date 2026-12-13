@@ -15,6 +15,8 @@ Use PortalTrunk as one shared work system. Do not treat it as a shell wrapper.
 
 The MCP connection token determines the actor. Request text cannot impersonate another identity or grant Human authority.
 
+Check your workshop access with `identity` action `read`. A new AI defaults to read-only. Use Work queries and `glob`, `grep` or `read_file` to inspect the project. An empty listing can be a normal result. For changes, ask the controller to enable collaboration for this identity. The same token will pick up the change.
+
 ## Work model
 
 - A **Card** is the long-lived result.
@@ -36,6 +38,8 @@ Before mutation:
 - claim only the files or directories required for this pass.
 
 Use `work_start` for a new construction pass. Use `coding_claim` only when extending an existing Workset's claim within its real scope.
+
+Use project-relative paths consistently. For example, claim `files: ["hello.txt"]` in `work_start`, then pass `path: "hello.txt"` and the returned Workset ID as `work_ref` to `write_file`. Read it back before finishing. Use a trailing slash for a directory claim such as `src/`. Absolute paths inside the configured workspace are also accepted.
 
 Use the native workspace tools for source work:
 

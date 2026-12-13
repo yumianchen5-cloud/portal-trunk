@@ -109,10 +109,10 @@ async function main() {
   if (!valid || !fs.existsSync(launcher) || !fs.existsSync(path.join(checkout, 'node_modules', 'zod')) || !fs.existsSync(path.join(checkout, 'node_modules', '@modelcontextprotocol', 'sdk'))) {
     console.log('Installing locked dependencies and checking Linux isolation…');
     const install = run('npm', ['ci', '--no-audit', '--no-fund'], { stdio: 'inherit' });
-    if (install.status !== 0) throw Error('Setup could not install dependencies or build the Linux launcher. Check the error above, then rerun.');
+    if (install.status !== 0) throw Error('Check the npm or compiler error above. If it says "Landlock is unavailable", use a Linux host with Landlock ABI 3+ enabled. See SETUP.md or SETUP.zh-CN.md.');
   }
   const probe = run(launcher, ['/', '--', 'true']);
-  if (probe.status !== 0) throw Error('Linux isolation is unavailable: ' + probe.stderr.trim());
+  if (probe.status !== 0) throw Error('Linux isolation requires Landlock ABI 3+ on this host. See SETUP.md or SETUP.zh-CN.md. ' + (probe.error?.message || probe.stderr.trim()));
   const init = run(process.execPath, [cli, 'init', '--record-setup-workspace'], { env });
   if (init.stdout.trim()) {
     const token = JSON.parse(init.stdout).tokens.human;
@@ -126,7 +126,8 @@ async function main() {
   fs.writeFileSync(stampFile, digest, { mode: 0o600 });
   console.log('Project: ' + workspace + '\nData: ' + data);
   console.log('Open http://127.0.0.1:' + web + ' on this server. For an SSH tunnel, forward this loopback port.');
-  if (mcp) console.log('AI MCP: http://127.0.0.1:' + mcp + '/mcp stays on loopback. See the README to proxy only /mcp over HTTPS.');
+  if (mcp) console.log('AI MCP: http://127.0.0.1:' + mcp + '/mcp stays on loopback. See SETUP.md or SETUP.zh-CN.md to proxy only /mcp over HTTPS.');
+  console.log('Next: Identity & permissions > Add AI. Start with Read only and issue a separate AI token. See SETUP.md or SETUP.zh-CN.md.');
   console.log('Foreground mode: closing this SSH session stops the workbench. For always-on use, run the service through your server’s existing service manager.');
   const child = spawn(process.execPath, [cli, 'serve'], { cwd: checkout, env, stdio: 'inherit' });
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];

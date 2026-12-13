@@ -7,6 +7,8 @@ PortalTrunk is a trusted self-hosted human + AI work workstation. It launches re
 - Human and AI tokens are secrets. The Web workstation keeps its token only in the current tab memory. Newly issued AI tokens are shown once.
 - Authentication resolves the current canonical identity on every call. Request bodies cannot select a different actor.
 - Only a canonical Human controller can create/manage identities, room grants, control, lifecycle and AI tokens.
+- New AI identities default to **Read only** (`params.tier = "read"`). The public app stores this as a room grant with `actions: ["read"]`. Check the grant's `access` field for its effective mode. Read-only users can query work and inspect workspace files. Reads can still record receipts and mark messages seen.
+- **Collaborate** (`all`) enables changes subject to the existing Work, ownership, claim and execution rules. **No access** (`none`) closes the workshop to the AI. Grant changes apply on subsequent calls with the same token. They do not cancel running jobs. Existing unrestricted grants remain unrestricted.
 - `read_file`, `glob` and `grep` can inspect files readable by the PortalTrunk OS account inside the configured workspace. Do not point the workspace at a directory containing secrets you do not want agents to read.
 - `write_file`, `edit_file` and `run_command` require an active Workset owned by the current AI and are bounded by canonical file claims. File claims are realpath-checked.
 - Controlled execution uses an isolated work copy. Landlock ABI 3+ restricts writes to the Core-derived execution/claim scope plus exact devices explicitly granted by the launcher (the default script path grants `/dev/null`, not all of `/dev`).

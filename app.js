@@ -8,7 +8,24 @@ const fingerprint=value=>crypto.createHash('sha256').update(String(value),'utf8'
 const uid=(prefix='id')=>prefix+'-'+crypto.randomUUID();
 const idem=prefix=>prefix+':'+crypto.randomUUID();
 
-const {PUBLIC_WORK_ACTIONS,WORKSPACE_TOOLS}=Core.workstationContract;
+const {PUBLIC_WORK_ACTIONS,READ_ONLY_WORK_ACTIONS,WORKSPACE_TOOLS}=Core.workstationContract;
+
+// The standalone workshop is a room-level service. Keep its presets in the
+// existing HouseGrant, including when the controller changes a live token.
+function workshopGrant(subject,params){
+  const roomId=String(params.roomId||'meeting'),tier=params.tier??'read';
+  if(roomId!=='meeting'||!['all','read','none','selected'].includes(tier))throw fail('INVALID','Invalid workshop permission');
+  if(tier==='read')return {subject,roomId,tier:'all',actions:['read']};
+  return {subject,roomId,tier,actions:params.actions,features:params.features};
+}
+function workshopMode(grant){
+  if(!grant||grant.tier==='none')return 'none';
+  const actions=grant.tier==='selected'?grant.features?.['house.work']:grant.actions;
+  if(grant.tier==='all'&&(!actions||actions.length===0))return 'all';
+  if(actions===true||actions==='all')return 'all';
+  if(!Array.isArray(actions)||!actions.includes('read'))return 'none';
+  return actions.includes('write')?'all':'read';
+}
 
 function createDerivedDeliverySpine(workRoot,identityProvider){
   const uniq=xs=>[...new Set((Array.isArray(xs)?xs:[]).map(String))];
@@ -85,6 +102,11 @@ function createPortalTrunk({dataDir,workspaceSource,jail,agentRunner=null,dshRun
   }
   function requireWorkshop(actor){
     if(!identity.provider.allowsPermission(actor,'read',{kind:'room',roomId:'meeting'}))throw fail('DENIED','Workshop access required');
+    if(identity.provider.isControlHolder(actor))return 'all';
+    const grant=root.read().world.houseGrants.find(g=>g.subject===actor&&g.roomId==='meeting');
+    const mode=workshopMode(grant);
+    if(mode==='none')throw fail('DENIED','Workshop access required');
+    return mode;
   }
   function authenticateRemoteAi(token){
     const actor=authenticate(token),member=identity.provider.identity(actor);
@@ -105,7 +127,7 @@ function createPortalTrunk({dataDir,workspaceSource,jail,agentRunner=null,dshRun
     return {
       version:state.seq,actor,canManage:control,identities:projection.identities,
       rooms:(world.rooms||[]).map(r=>({id:r.id,displayName:r.displayName,owner:r.owner||null})),
-      grants:(world.houseGrants||[]).map(g=>({subject:g.subject,roomId:g.roomId,tier:g.tier,features:g.features||null,actions:g.actions||null})),
+      grants:(world.houseGrants||[]).map(g=>({subject:g.subject,roomId:g.roomId,tier:g.tier,access:workshopMode(g),features:g.features||null,actions:g.actions||null})),
       keys:control?(world.keys||[]).map(k=>({id:k.id,identityId:k.identityId,createdAt:k.createdAt||null,revokedAt:k.revokedAt||null,scheme:k.scheme||null})):[],
     };
   }
@@ -114,8 +136,9 @@ function createPortalTrunk({dataDir,workspaceSource,jail,agentRunner=null,dshRun
     const cred=credentialForActor(actor),action=String(p.action||''),params=p.params||{},request=String(p.requestId||p.request_id||idem('identity'));
     if(action==='create'){
       const id=String(params.id||uid('ai')),displayName=String(params.displayName||params.name||'AI').trim(),aiRole=String(params.aiRole||'colleague');
+      const grant=workshopGrant(id,params);
       const out=identity.domain.managementAct(cred,'create',{id,principalType:'ai',aiRole,displayName,aliases:[],connectorBindings:[]},request+':create');
-      root.kernel.setHouseGrant(cred,{subject:id,roomId:String(params.roomId||'meeting'),tier:String(params.tier||'all')},request+':grant');
+      root.kernel.setHouseGrant(cred,grant,request+':grant');
       return out;
     }
     if(action==='display')return identity.domain.managementAct(cred,'display',{id:String(params.id||''),displayName:String(params.displayName||'').trim()},request);
@@ -124,7 +147,7 @@ function createPortalTrunk({dataDir,workspaceSource,jail,agentRunner=null,dshRun
       const lifecycle=String(params.lifecycle||'active');return identity.domain.managementAct(cred,'lifecycle',{id:String(params.id||''),lifecycle,stateId:stateIdFor(lifecycle)},request);
     }
     if(action==='control')return root.kernel.setControl(cred,{subject:String(params.id||''),on:params.on===true},request);
-    if(action==='grant')return root.kernel.setHouseGrant(cred,{subject:String(params.id||''),roomId:String(params.roomId||'meeting'),tier:String(params.tier||'all'),features:params.features,actions:params.actions},request);
+    if(action==='grant')return root.kernel.setHouseGrant(cred,workshopGrant(String(params.id||''),params),request);
     if(action==='key.issue'){
       const id=String(params.id||params.identityId||''),who=identity.provider.identity(id);if(!who||who.kind!=='ai'||!who.active)throw fail('INVALID','active AI identity required');
       const out=root.kernel.issueKey(cred,{identityId:id},request);
@@ -176,15 +199,41 @@ function createPortalTrunk({dataDir,workspaceSource,jail,agentRunner=null,dshRun
     return Core.workstationContract.capabilityManifest();
   }
 
+  // Normalize once for claims, releases, handoffs and evidence. The shared
+  // adapter still owns the actual locks and source scope checks.
+  function workInput(input){
+    if(input.files===undefined)return input;
+    if(!Array.isArray(input.files))throw fail('BAD_PATH','Expected a list of workspace paths');
+    // The trunk records directories with a trailing slash even when the
+    // caller omitted it. Release against the recorded claims, not today's disk.
+    const locks=String(input.action||'').trim()==='coding_release'&&input.files.length
+      ?workItem(input.id).fileLocks:null;
+    const files=input.files.map(value=>{
+      const raw=typeof value==='string'?value.trim():'';
+      if(!raw)throw fail('BAD_PATH','Expected a workspace path such as hello.txt');
+      const file=path.resolve(workspace,raw);
+      const directory=raw.endsWith('/')||(locks&&!locks[file]&&locks[file+path.sep]);
+      const normalized=directory?file+path.sep:file;
+      if(normalized.length>1000)throw fail('BAD_PATH','Workspace path is too long');
+      return normalized;
+    });
+    return {...input,files};
+  }
   async function call(token,action,input={}){
-    install();const actor=authenticate(token),p=input||{};
+    install();const actor=authenticate(token),params=input||{};
     if(action==='capabilities')return publicCapabilities();
     // Identity management stays available to controllers even without workshop access.
-    if(action==='identity.act')return identityAct(actor,p);
+    if(action==='identity.act')return identityAct(actor,params);
     if(action==='identity.read'&&identity.provider.isControlHolder(actor))return identityState(actor);
-    requireWorkshop(actor);
+    const access=requireWorkshop(actor);
     if(action==='identity.read')return identityState(actor);
-    if(action==='state')return {actor,identity:identityState(actor),work:W.list({includeTerminal:true,includeFix:true}),circles:W.circles(),runs:R.list({actorId:identity.provider.isControlHolder(actor)?null:actor,limit:100}),capabilities:publicCapabilities()};
+    if(action==='state')return {actor,access,identity:identityState(actor),work:W.list({includeTerminal:true,includeFix:true}),circles:W.circles(),runs:R.list({actorId:identity.provider.isControlHolder(actor)?null:actor,limit:100}),capabilities:publicCapabilities()};
+    if(access==='read'){
+      const query=action==='work'&&READ_ONLY_WORK_ACTIONS.includes(String(params.action||'').trim());
+      const inspect=action==='workspace.call'&&['read_file','glob','grep'].includes(params.tool);
+      if(!query&&!inspect)throw fail('DENIED','Read-only access. Ask the controller to enable collaboration in Identity & permissions.');
+    }
+    const p=action==='work'?workInput(params):params;
     if(action==='work')return A.call(actor,p);
     if(action==='workspace.call')return workspaceCall(actor,p);
     // Human Surface may explicitly merge/rollback a verified execution. These are not a second model tool door.

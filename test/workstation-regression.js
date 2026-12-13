@@ -14,7 +14,7 @@ async function main(){
   const init=app.initialize(),tokens={...init.tokens};
   const human=(action,input)=>app.call(tokens.human,action,input);
   async function addAI(id){
-    await human('identity.act',{action:'create',params:{id,displayName:id,aiRole:'colleague',roomId:'meeting',tier:'all'},requestId:'create-'+id});
+    await human('identity.act',{action:'create',params:{id,displayName:id,aiRole:'colleague',roomId:'meeting',...(id==='worker'?{tier:'all'}:{})},requestId:'create-'+id});
     const issued=await human('identity.act',{action:'key.issue',params:{id},requestId:'key-'+id});
     tokens[id]=issued.secretOnce.value;
   }
@@ -35,6 +35,19 @@ async function main(){
 
     // A signed-in identity uses its current workshop grant, not a token-time copy.
     const grant=(tier)=>human('identity.act',{action:'grant',params:{id:'reviewer',roomId:'meeting',tier},requestId:'reviewer-grant-'+tier});
+    assert.equal((await call('reviewer','state')).access,'read');
+    assert.equal((await call('worker','state')).access,'all');
+    assert.match((await call('reviewer','workspace.call',{tool:'read_file',args:{path:'app.txt'}})).detailText,/before/);
+    await work('reviewer','read');
+    await work('reviewer','search',{query:'hello'});
+    for(const action of ['item_create','design_write','work_start','work_message_send','execute','run_control','review_verdict']){
+      await assert.rejects(()=>work('reviewer',action,{title:'Read only'}),{code:'DENIED'});
+    }
+    for(const action of ['execution.merge','execution.rollback']){
+      await assert.rejects(()=>call('reviewer',action),{code:'DENIED'});
+    }
+    await assert.rejects(()=>human('identity.act',{action:'create',params:{id:'invalid',tier:'unknown'}}),{code:'INVALID'});
+    assert(!(await human('identity.read',{})).identities.some(i=>i.id==='invalid'));
     await grant('none');
     assert.equal(app.authenticate(tokens.reviewer),'reviewer');
     await assert.rejects(()=>call('reviewer','state'),{code:'DENIED'});
@@ -43,7 +56,22 @@ async function main(){
 
     const card=(await work('worker','item_create',{title:'Workstation regression'})).item;
     await work('worker','design_write',{id:card.id,changes:{goal:'Exercise public workstation surfaces',keep:JSON.stringify(['single canonical Work truth']),done:JSON.stringify(['workspace/message/search survive restart'])}});
-    const job=(await work('worker','work_start',{id:card.id,text:'Edit claimed file',files:[file]})).item;
+    await assert.rejects(()=>work('worker','work_start',{id:card.id,text:'Invalid scope',files:['../outside.txt']}),{code:'WORK_SOURCE_SCOPE_DENIED'});
+    const src=path.join(workspace,'src');
+    fs.mkdirSync(src);
+    const started=(await work('worker','work_start',{id:card.id,text:'Edit claimed file',files:['./app.txt','src']})).item;
+    assert.equal(started.fileLocks[src+path.sep],'worker');
+    fs.rmdirSync(src);
+    const job=(await work('worker','coding_release',{id:started.id,files:['src'],expected_version:started.version})).item;
+    assert.equal(job.fileLocks[src+path.sep],undefined);
+    assert.equal(job.fileLocks[file],'worker');
+    const changeWorker=tier=>human('identity.act',{action:'grant',params:{id:'worker',tier}});
+    await changeWorker('read');
+    for(const tool of ['write_file','edit_file','run_command']){
+      await assert.rejects(()=>call('worker','workspace.call',{tool,workRef:job.id,args:{path:'app.txt'}}),{code:'DENIED'});
+    }
+    assert.equal(fs.readFileSync(file,'utf8'),'before\n');
+    await changeWorker('all');
 
     const read=await call('worker','workspace.call',{tool:'read_file',args:{path:'app.txt'}});
     assert.match(read.detailText,/before/);
@@ -94,7 +122,7 @@ async function main(){
     assert((await call('worker','state')).circles.some(x=>x.id===circle.id));
 
     // Fix uses the same canonical claim + workspace tool authority as Worksets.
-    const fix=(await work('worker','fix_start',{text:'fix.txt should say fixed, but says broken',files:[fixFile],work_ref:card.id,title:'Fix public execution'})).item;
+    const fix=(await work('worker','fix_start',{text:'fix.txt should say fixed, but says broken',files:['fix.txt'],work_ref:card.id,title:'Fix public execution'})).item;
     const fixCmd=await call('worker','workspace.call',{tool:'run_command',workRef:fix.id,args:{command:"printf 'fixed\n' > fix.txt && test \"$(cat fix.txt)\" = fixed"}});
     assert.match(fixCmd.detailText,/exit 0/);
     assert.equal(fs.readFileSync(fixFile,'utf8'),'fixed\n');
@@ -150,6 +178,11 @@ async function verifyRemote(app,tokens){
     await client.close();
     client=await connect(tokens.worker);
     assert.equal((await execute(client,{action:'run_read',execution:{run_id:run.id}})).run.id,run.id);
+    await change('read','worker-remote-read');
+    assert.equal((await execute(client,{action:'run_read',execution:{run_id:run.id}})).run.id,run.id);
+    const denied=await client.callTool({name:'work',arguments:{action:'item_create',title:'Read only'}});
+    assert(denied.isError);
+    assert.equal(JSON.parse(denied.content[0].text).error,'DENIED');
     await change('none','worker-remote-off');
     await assert.rejects(()=>client.listTools());
     await change('all','worker-remote-on');

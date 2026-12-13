@@ -14,7 +14,7 @@
 >
 > 管理页保持私有。我自己保存管理令牌、给 AI 建独立身份并填写 AI 令牌。需要公网连接时先跟我确认域名和代理改动，只转发 HTTPS 的 /mcp。说明断开 SSH 后服务怎么继续运行，怎么停、怎么重启。
 >
-> 按指南最后一节，先验证网页和 AI 只读访问，再经我同意做一次空项目交接。让我在实际要用的设备上开新对话核对。最后列出验证过的结果、还没验证的部分，以及项目和数据目录的位置。不要在报告里包含令牌。
+> 按指南最后一节，先用「同事」和「只读」验证网页与 AI 连接。我同意后，指引我点「允许协作」，做一次空项目交接，再设回只读。让我在实际要用的设备上开新对话核对。最后列出验证过的结果、还没验证的部分，以及项目和数据目录的位置。不要在报告里包含令牌。
 
 装好以后，给接进来的 AI 看 [SKILL.md](./SKILL.md)。[回到首页](./README.zh-CN.md)
 
@@ -30,6 +30,6 @@ Send the text below to your usual AI before connecting PortalTrunk. If it can't 
 >
 > Keep the dashboard private. I'll save the management token, create a separate AI identity and enter its token myself. If a public endpoint is needed, confirm the domain and proxy changes with me first. Forward only /mcp over HTTPS. Explain how to keep the service running after SSH closes and how to stop and restart it.
 >
-> Follow the handoff test at the end of the guide. Verify the dashboard and read-only AI access first. With my agreement, try the test project handoff. Have me check it in a new chat on my intended device. Report what passed, what remains unverified and where the project and data live. Omit all tokens.
+> Follow the handoff test at the end of the guide. Verify the dashboard and read-only AI access first. Use Colleague with Read only. With my agreement, guide me through Enable collaboration, the test project handoff and Set read only. Have me check it in a new chat on my intended device. Report what passed, what remains unverified and where the project and data live. Omit all tokens.
 
 Once connected, give your AI [SKILL.md](./SKILL.md). [Back to overview](./README.md)

@@ -10,16 +10,18 @@ function createMcp(app,token,check=()=>{}){
     catch(error){return{isError:true,content:[{type:'text',text:JSON.stringify({error:error.code||'INVALID',message:error.message})}]};}
   };
 
+  const workShape=workstationContract.buildWorkToolShape(z,{publicOnly:true});
+  workShape.files=workShape.files.describe('Workspace-relative paths (e.g. hello.txt or src/) or absolute paths in the workspace. Use the same paths for claims, handoff and release. Omit files on coding_release to release all.');
   server.tool(
     'work',
     'PortalTrunk canonical Workstation door. Same Work action contract as the host trunk: Card/Design/Work/Fix/Review, Circle, work messages/search and controlled execution all use this one door.',
-    workstationContract.buildWorkToolShape(z,{publicOnly:true}),
+    workShape,
     async args=>out(()=>app.call(token,'work',args))
   );
 
   server.tool(
     'identity',
-    'Read the canonical identity/permission projection for this connection. Human controller tokens may also manage AI identities, lifecycle, grants and one-time AI tokens.',
+    'Read the current identity and permission grants (access: read, all, none). For create/grant use params.tier read (default), all or none. Human controller tokens may also manage AI identities, lifecycle, grants and one-time AI tokens.',
     {
       action:z.enum(['read','create','display','role','lifecycle','control','grant','key.issue','key.revoke']),
       params:z.record(z.string(),z.unknown()).optional(),

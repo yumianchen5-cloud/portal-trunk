@@ -40,7 +40,7 @@ ssh -N -L 4317:127.0.0.1:4317 user@server
 
 Keep that terminal open and visit the address above on your computer. Ctrl+C closes the tunnel. On a phone, 127.0.0.1 points to the phone itself. Set up a private connection on that device if you want to view the dashboard there.
 
-Open **Identity & permissions → Add AI identity**. Check the selected permissions, keep only the ones needed to inspect the project, then choose **Issue token**. Issue a separate token for each AI. Copy it now as it appears only once. Keep the management token for yourself. Enter the AI token only in the client's credential settings. Keep both out of chats.
+Open **Identity & permissions → Add AI**. Enter a display name, keep **Colleague** and **Read only**, choose **Create**, then **Issue token**. Visitors cannot sign in to the workbench. Issue a separate token for each AI. Copy it now as it appears only once. Keep the management token for yourself. Enter the AI token only in the client's credential settings. Keep both out of chats.
 
 <a id="connect"></a>
 
@@ -104,16 +104,17 @@ Start with a read-only request.
 
 > Use PortalTrunk to inspect the current project. Tell me what you actually found. Don't change anything yet.
 
-An empty listing is fine for a fresh project. Check that a tool actually ran. Grant the necessary work card and file write permissions for this test, then try this in the empty project.
+An empty listing is fine for a fresh project. Check that a tool actually ran. In **Identity & permissions**, choose **Enable collaboration** for that AI. Once you see **Collaborate**, try this in the empty project with the same token. Collaboration allows changes to work records, scoped file edits and commands.
 
 > Create a card called “First handoff”. Create hello.txt in the test project with the text “Connected”. Read it back and record the result on that card. Stop if the file already exists.
 
-Open a fresh chat with the same connector enabled. Ask it to “Find the First handoff card and check the file against the recorded result without redoing the work.” Compare it with the workbench. To try another AI, give it its own identity and read access. Handoffs depend on recording and retrieving work. They don't wake another AI or share private chats.
+Choose **Set read only** after the write. Keep the same token and open a fresh chat with the same connector enabled. Ask it to “Find the First handoff card and check the file against the recorded result without redoing the work.” Compare it with the workbench. To try another AI, give it its own identity and read access. Handoffs depend on recording and retrieving work. They don't wake another AI or share private chats.
 
 ## Stuck?
 
+- If setup reports `Landlock is unavailable`, ask the provider whether this instance supports and enables Landlock ABI 3 or later. Rerun `./install.sh` on a supported Linux host.
 - Page unavailable? Check the foreground service and SSH tunnel. The dashboard uses 4317 and remote MCP uses 4318.
 - Dashboard works but the AI can't connect? Check the HTTPS path ends in `/mcp`, the proxy forwards the authorization header and the client has the AI token.
-- Reads work but edits fail? Check identity permissions, active work and claimed files. Give the AI [SKILL.md](./SKILL.md) and keep your management token private.
+- Reads work but edits fail? Check for **Collaborate**. Ask the AI to claim the project file (for example, `hello.txt`) on its active work and pass the work ID as `work_ref` when writing. Give the AI [SKILL.md](./SKILL.md) and keep your management token private.
 
 Read [SECURITY.md](./SECURITY.md) before connecting a real project. Isolated execution limits writes. It still has network access and can read files available to the OS account. Keep personal data and unrelated secrets away from that account.
